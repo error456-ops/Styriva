@@ -124,3 +124,19 @@ class Payment(models.Model):
             f"₹{self.amount / 100:.2f} - "
             f"{self.status}"
         )
+
+class AuthThrottleBucket(models.Model):
+    """Stores hashed authentication throttle buckets, never raw IPs or emails."""
+
+    key = models.CharField(max_length=64, primary_key=True)
+    attempts = models.PositiveIntegerField(default=0)
+    window_started_at = models.DateTimeField()
+    blocked_until = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["updated_at"], name="acct_auth_throttle_updated")]
+
+    def __str__(self):
+        return "Authentication throttle bucket"
+

@@ -248,10 +248,10 @@ My Profile | STYRIVA
                 🪙 Buy Credits
             </a>
 
-            <a href="{% url 'logout' %}"
-               class="action-btn secondary-action">
-                Logout
-            </a>
+            <form method="post" action="{% url 'logout' %}">
+                {% csrf_token %}
+                <button type="submit" class="action-btn secondary-action">Logout</button>
+            </form>
 
         </div>
 

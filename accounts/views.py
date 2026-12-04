@@ -1,4 +1,5 @@
 from django.shortcuts import render, redirect
+from django.views.decorators.http import require_POST
 from django.contrib import messages
 from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
@@ -7,6 +8,10 @@ from django.utils.http import url_has_allowed_host_and_scheme
 
 from .forms import LoginForm, SignupForm
 from .models import Profile
+from .security import (
+    login_is_blocked, record_login_failure, clear_login_pair,
+    signup_attempt_allowed,
+)
 
 from selfmirror.models import (
     StyleConsultation,
@@ -121,6 +126,10 @@ def signup_view(request):
     if request.method == "POST":
         form = SignupForm(request.POST)
 
+        if not signup_attempt_allowed(request):
+            form.add_error(None, "Too many signup attempts. Please try again later.")
+            return render(request, "signup.html", {"form": form}, status=429)
+
         if form.is_valid():
             user = form.save()
 
@@ -149,10 +158,18 @@ def login_view(request):
         return redirect("home")
 
     if request.method == "POST":
+        submitted_email = request.POST.get("email", "").strip().lower()
+
+        if login_is_blocked(request, submitted_email):
+            form = LoginForm(request, data=request.POST)
+            form.add_error(None, "Too many login attempts. Please wait before trying again.")
+            return render(request, "login.html", {"form": form}, status=429)
+
         form = LoginForm(request, data=request.POST)
 
         if form.is_valid():
             user = form.get_user()
+            clear_login_pair(request, submitted_email)
 
             login(request, user)
 
@@ -162,6 +179,10 @@ def login_view(request):
             )
 
             return post_auth_redirect(request, user)
+
+        if record_login_failure(request, submitted_email):
+            form.add_error(None, "Too many login attempts. Please wait before trying again.")
+            return render(request, "login.html", {"form": form}, status=429)
 
     else:
         form = LoginForm()
@@ -236,6 +257,7 @@ def profile(request):
     )
 
 
+@require_POST
 def logout_view(request):
     logout(request)
     return redirect("login")

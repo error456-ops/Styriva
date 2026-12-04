@@ -59,6 +59,27 @@ class MediaManager:
         """
         return self.validator.validate(image)
 
+    def sanitize_upload(self, image):
+        """Return a freshly decoded, metadata-stripped image file."""
+        return self.validator.sanitize(image)
+
+    def validate_upload_batch(self, files, *, max_files=16, max_total_size=40 * 1024 * 1024):
+        """Check batch count and aggregate bytes before decoding any image."""
+        files = list(files)
+        if len(files) > max_files:
+            return False, f"You can upload no more than {max_files} images at once."
+        total_size = 0
+        for uploaded in files:
+            size = self.validator.file_size(uploaded)
+            if size <= 0:
+                return False, "One of the uploaded files is empty or invalid."
+            if size > self.validator.MAX_FILE_SIZE:
+                return False, "Each image must be 10 MB or smaller."
+            total_size += size
+        if total_size > max_total_size:
+            return False, "Your combined uploads exceed the allowed total size."
+        return True, "Upload batch accepted."
+
     # =====================================================
     # Storage
     # =====================================================

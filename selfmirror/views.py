@@ -263,6 +263,18 @@ def generate_style_look(request):
     # STEP 4: Collect uploaded images
     # ------------------------------------------------------
     user_model_photo = request.FILES.get("user_model_photo")
+    if getattr(request, "_styriva_upload_rejected", False):
+        return JsonResponse(
+            {
+                "success": False,
+                "message": getattr(
+                    request,
+                    "_styriva_upload_rejection_reason",
+                    "The uploaded files exceed the allowed limits.",
+                ),
+            },
+            status=400,
+        )
 
     optional_files = {}
 
@@ -275,6 +287,38 @@ def generate_style_look(request):
         "user_model_photo": user_model_photo,
         **optional_files,
     }
+
+    # Reject unexpected or repeated multipart fields instead of silently
+    # accepting only the last file for a duplicated field name.
+    allowed_upload_fields = set(uploaded_files)
+    unexpected_fields = set(request.FILES.keys()) - allowed_upload_fields
+    if unexpected_fields:
+        return JsonResponse(
+            {"success": False, "message": "The upload contains an unexpected file field."},
+            status=400,
+        )
+
+    all_uploaded_files = []
+    for field_name in request.FILES.keys():
+        field_files = request.FILES.getlist(field_name)
+        if len(field_files) != 1:
+            return JsonResponse(
+                {"success": False, "message": "Please upload only one image per field."},
+                status=400,
+            )
+        all_uploaded_files.extend(field_files)
+
+    media_manager = MediaManager()
+    batch_valid, batch_message = media_manager.validate_upload_batch(
+        all_uploaded_files,
+        max_files=16,
+        max_total_size=40 * 1024 * 1024,
+    )
+    if not batch_valid:
+        return JsonResponse(
+            {"success": False, "message": batch_message},
+            status=400,
+        )
 
     # ------------------------------------------------------
     # STEP 5: Validate required images
@@ -312,8 +356,6 @@ def generate_style_look(request):
     # ------------------------------------------------------
     # STEP 6: Validate uploaded files
     # ------------------------------------------------------
-    media_manager = MediaManager()
-
     for field_name, uploaded_file in uploaded_files.items():
 
         if uploaded_file is None:
@@ -348,6 +390,17 @@ def generate_style_look(request):
                 },
                 status=400,
             )
+
+        try:
+            uploaded_files[field_name] = media_manager.sanitize_upload(uploaded_file)
+        except ValueError as exc:
+            return JsonResponse(
+                {"success": False, "message": f"Invalid {label}: {exc}"},
+                status=400,
+            )
+
+    user_model_photo = uploaded_files["user_model_photo"]
+    optional_files = {key: value for key, value in uploaded_files.items() if key != "user_model_photo"}
 
     # ------------------------------------------------------
     # STEP 6b: Validate styling options (these reach AI prompts)
@@ -1560,6 +1613,26 @@ def style_my_piece(request):
                 status=403,
             )
 
+    # This endpoint accepts exactly one image field and no additional files.
+    uploaded_field_names = set(request.FILES.keys())
+    if getattr(request, "_styriva_upload_rejected", False):
+        return JsonResponse(
+            {
+                "success": False,
+                "message": getattr(
+                    request,
+                    "_styriva_upload_rejection_reason",
+                    "The uploaded file exceeds the allowed limits.",
+                ),
+            },
+            status=400,
+        )
+    if uploaded_field_names - {"garment_image"} or len(request.FILES.getlist("garment_image")) > 1:
+        return JsonResponse(
+            {"success": False, "message": "Please upload exactly one garment image."},
+            status=400,
+        )
+
     garment_image = request.FILES.get("garment_image")
     garment_type = request.POST.get("garment_type")
 
@@ -1586,13 +1659,30 @@ def style_my_piece(request):
             status=400,
         )
 
-    is_valid, message = MediaManager().validate_upload(garment_image)
+    media_manager = MediaManager()
+    batch_valid, batch_message = media_manager.validate_upload_batch(
+        [garment_image],
+        max_files=1,
+        max_total_size=10 * 1024 * 1024,
+    )
+    if not batch_valid:
+        return JsonResponse(
+            {"success": False, "message": batch_message},
+            status=400,
+        )
+
+    is_valid, message = media_manager.validate_upload(garment_image)
 
     if not is_valid:
         return JsonResponse(
             {"success": False, "message": message},
             status=400,
         )
+
+    try:
+        garment_image = media_manager.sanitize_upload(garment_image)
+    except ValueError as exc:
+        return JsonResponse({"success": False, "message": str(exc)}, status=400)
 
     # These options reach AI prompts, so validate before any charge.
     is_valid_option, occasion = clean_option(

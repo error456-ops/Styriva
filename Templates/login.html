@@ -156,6 +156,18 @@ Login | STYRIVA
 
                 {% endif %}
 
+                {% if form.non_field_errors %}
+                    <div class="alert alert-error" role="alert">
+                        {{ form.non_field_errors }}
+                    </div>
+                {% endif %}
+
+                {% if form.email.errors %}
+                    <div class="alert alert-error" role="alert">
+                        {{ form.email.errors }}
+                    </div>
+                {% endif %}
+
                 <form method="POST">
 
                     {% csrf_token %}

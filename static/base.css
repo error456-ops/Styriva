@@ -1443,3 +1443,15 @@ select:focus-visible{
 /*=========================================================
     END OF FILE
 =========================================================*/
+
+/* Logout is a CSRF-protected POST action, styled like its navigation links. */
+.logout-form { display: inline-flex; margin: 0; }
+.logout-button {
+    appearance: none; background: transparent; border: 0; padding: 0;
+    color: inherit; font: inherit; cursor: pointer; text-align: left;
+}
+.logout-button:hover { color: inherit; }
+.desktop-nav .logout-button { position: relative; font-weight: 500; }
+.mobile-menu .logout-form { display: block; }
+.mobile-menu .logout-button { padding: 18px 8%; border-bottom: 1px solid rgba(255,255,255,.05); font-weight: 500; width: 100%; }
+.mobile-menu .logout-button:hover { background: rgba(212,175,55,.08); color: var(--gold); padding-left: 10%; }

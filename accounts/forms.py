@@ -18,12 +18,22 @@ class SignupForm(UserCreationForm):
             "password2",
         )
 
+    def clean_username(self):
+        username = self.cleaned_data["username"].strip()
+
+        if User.objects.filter(username__iexact=username).exists():
+            raise forms.ValidationError(
+                "Unable to create an account with these details."
+            )
+
+        return username
+
     def clean_email(self):
         email = self.cleaned_data["email"].strip().lower()
 
-        if User.objects.filter(email=email).exists():
+        if User.objects.filter(email__iexact=email).exists():
             raise forms.ValidationError(
-                "An account with this email already exists."
+                "Unable to create an account with these details."
             )
 
         return email
@@ -72,18 +82,20 @@ class LoginForm(forms.Form):
         password = cleaned_data.get("password")
 
         if email and password:
-            try:
-                user = User.objects.get(
-                    email__iexact=email.strip()
-                )
+            matching_users = User.objects.filter(
+                email__iexact=email.strip()
+            ).order_by("pk")
 
+            # An ambiguous duplicate email must not crash authentication or
+            # silently choose an arbitrary account. Require exactly one match.
+            if matching_users.count() == 1:
+                user = matching_users.first()
                 self.user_cache = authenticate(
                     self.request,
                     username=user.username,
                     password=password,
                 )
-
-            except User.DoesNotExist:
+            else:
                 self.user_cache = None
 
             if self.user_cache is None:

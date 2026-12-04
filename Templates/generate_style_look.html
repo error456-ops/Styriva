@@ -93,7 +93,10 @@ NAVBAR
                     </div>
                     <hr>
                     <a href="{% url 'profile' %}">My Profile</a>
-                    <a href="{% url 'logout' %}">Logout</a>
+                    <form method="post" action="{% url 'logout' %}" class="dropdown-logout-form">
+                        {% csrf_token %}
+                        <button type="submit" class="dropdown-logout-button">Logout</button>
+                    </form>
                 </div>
             </div>
         {% endif %}

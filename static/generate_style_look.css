@@ -2977,3 +2977,16 @@ STYRIVA PREMIUM MODAL
         font-size: 10px;
     }
 }
+
+
+.dropdown-logout-form { margin: 0; }
+.dropdown-logout-button {
+    display: block; width: 100%; padding: 10px 14px; border: 0;
+    background: transparent; color: inherit; text-align: left;
+    font: inherit; cursor: pointer;
+}
+.dropdown-menu .dropdown-logout-button {
+    display: block; width: 100%; padding: 15px 18px; color: #fff;
+    text-decoration: none; transition: .25s;
+}
+.dropdown-logout-button:hover { background: rgba(0,0,0,.04); }
