@@ -1,5 +1,8 @@
 import json
 import logging
+import re
+import time
+from pathlib import Path
 from urllib.parse import urlencode
 
 import razorpay
@@ -7,7 +10,7 @@ import razorpay
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
-from django.http import Http404, HttpResponse, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -30,13 +33,8 @@ from .models import (
     StyleConsultation,
 )
 
-import time
-
 logger = logging.getLogger(__name__)
 
-from django.shortcuts import render
-
-from django.shortcuts import render
 
 def manifest(request):
     return render(
@@ -44,11 +42,7 @@ def manifest(request):
         "manifest.webmanifest",
         content_type="application/manifest+json"
     )
-    
-    
 
-from pathlib import Path
-from django.http import FileResponse
 
 def service_worker(request):
     file_path = Path(settings.BASE_DIR) / "static" / "service-worker.js"
@@ -83,6 +77,67 @@ RAZORPAY_PLANS = {
 # look. For accounts, the first FREE_PIECE_LOOKS looks (counted across
 # all garments) are free; every further look costs one credit.
 FREE_PIECE_LOOKS = 6
+
+# Maximum looks generated per uploaded garment. Must match
+# PieceStylingEngine.NUMBER_OF_LOOKS.
+MAX_PIECE_LOOKS = 6
+
+# Free-text styling options (occasion, vibe, weather, ...) can end up
+# inside AI prompts, so they are tightly restricted.
+MAX_OPTION_LENGTH = 40
+MAX_EXTRAS = 10
+SAFE_OPTION_PATTERN = re.compile(r"^[\w\s&/\-',.()+]+$")
+
+
+def clean_option(raw_value, model=None, field_name=None):
+    """
+    Validate one styling option that may be placed into an AI prompt.
+
+    - If the model field defines `choices`, only those values (or their
+      display labels) are accepted.
+    - Otherwise the value must be short and contain only letters,
+      numbers, spaces and basic punctuation.
+
+    Returns (is_valid, cleaned_value). A missing or empty value is
+    returned unchanged so the existing defaults keep working.
+    """
+
+    if raw_value is None:
+        return True, None
+
+    value = " ".join(str(raw_value).split())
+
+    if not value:
+        return True, ""
+
+    allowed = None
+
+    if model is not None and field_name:
+        try:
+            field = model._meta.get_field(field_name)
+
+            allowed = set()
+
+            for choice_value, choice_label in field.flatchoices:
+                if choice_value in ("", None):
+                    continue
+
+                allowed.add(str(choice_value))
+                allowed.add(str(choice_label))
+
+        except Exception:
+            allowed = None
+
+    if allowed:
+        return value in allowed, value
+
+    if len(value) > MAX_OPTION_LENGTH:
+        return False, value
+
+    if not SAFE_OPTION_PATTERN.match(value):
+        return False, value
+
+    return True, value
 
 
 # ==========================================================
@@ -152,19 +207,20 @@ def choose_feature(request):
 # Generate Style Look
 # ==========================================================
 
+
 def generate_style_look(request):
 
     if request.method != "POST":
         return render(request, "generate_style_look.html")
 
     # ------------------------------------------------------
-    # Abuse protection
+    # STEP 1: Abuse protection
     # ------------------------------------------------------
     if is_rate_limited(request):
         return rate_limited_response()
 
     # ------------------------------------------------------
-    # Complimentary guest session check
+    # STEP 2: Guest session check
     # ------------------------------------------------------
     if not request.user.is_authenticated:
 
@@ -185,7 +241,8 @@ def generate_style_look(request):
             )
 
     # ------------------------------------------------------
-    # Authenticated user credit check
+    # STEP 3: Early authenticated-user credit check
+    # Final credit check happens inside the transaction.
     # ------------------------------------------------------
     else:
 
@@ -203,11 +260,7 @@ def generate_style_look(request):
             )
 
     # ------------------------------------------------------
-    # STEP 1: Collect uploaded images
-    #
-    # Only the user's own photo is required. Tops, bottoms,
-    # one-pieces, shoes and scarves are optional, but at least
-    # ONE garment (top, bottom or one-piece) is needed.
+    # STEP 4: Collect uploaded images
     # ------------------------------------------------------
     user_model_photo = request.FILES.get("user_model_photo")
 
@@ -224,11 +277,14 @@ def generate_style_look(request):
     }
 
     # ------------------------------------------------------
-    # STEP 2: Required photo + at least one garment
+    # STEP 5: Validate required images
     # ------------------------------------------------------
     if user_model_photo is None:
         return JsonResponse(
-            {"success": False, "message": "Please upload your photo."},
+            {
+                "success": False,
+                "message": "Please upload your photo.",
+            },
             status=400,
         )
 
@@ -238,17 +294,23 @@ def generate_style_look(request):
         for i in range(1, 4)
     ]
 
-    if not any(optional_files[field] is not None for field in garment_fields):
+    if not any(
+        optional_files[field] is not None
+        for field in garment_fields
+    ):
         return JsonResponse(
             {
                 "success": False,
-                "message": "Please upload at least one top, bottom or one-piece.",
+                "message": (
+                    "Please upload at least one top, bottom "
+                    "or one-piece."
+                ),
             },
             status=400,
         )
 
     # ------------------------------------------------------
-    # STEP 3: Validate uploaded images
+    # STEP 6: Validate uploaded files
     # ------------------------------------------------------
     media_manager = MediaManager()
 
@@ -260,10 +322,16 @@ def generate_style_look(request):
         label = field_name.replace("_", " ")
 
         try:
-            is_valid, message = media_manager.validate_upload(uploaded_file)
+            is_valid, message = media_manager.validate_upload(
+                uploaded_file
+            )
 
         except Exception:
-            logger.exception("Upload validation failed for %s", field_name)
+            logger.exception(
+                "Upload validation failed for %s",
+                field_name,
+            )
+
             return JsonResponse(
                 {
                     "success": False,
@@ -274,53 +342,173 @@ def generate_style_look(request):
 
         if not is_valid:
             return JsonResponse(
-                {"success": False, "message": f"Invalid {label}: {message}"},
+                {
+                    "success": False,
+                    "message": f"Invalid {label}: {message}",
+                },
                 status=400,
             )
 
     # ------------------------------------------------------
-    # STEP 4: Create style consultation
+    # STEP 6b: Validate styling options (these reach AI prompts)
+    # ------------------------------------------------------
+    cleaned_options = {}
+
+    for option_name in ("gender", "occasion", "vibe", "weather"):
+
+        is_valid_option, cleaned_value = clean_option(
+            request.POST.get(option_name),
+            StyleConsultation,
+            option_name,
+        )
+
+        if not is_valid_option:
+            return JsonResponse(
+                {
+                    "success": False,
+                    "message": f"Invalid {option_name}.",
+                },
+                status=400,
+            )
+
+        cleaned_options[option_name] = cleaned_value
+
+    # ------------------------------------------------------
+    # STEP 7: Create consultation
     # ------------------------------------------------------
     try:
         consultation = StyleConsultation.objects.create(
-            user=request.user if request.user.is_authenticated else None,
-            gender=request.POST.get("gender"),
-            occasion=request.POST.get("occasion"),
-            vibe=request.POST.get("vibe"),
-            weather=request.POST.get("weather"),
+            user=(
+                request.user
+                if request.user.is_authenticated
+                else None
+            ),
+            gender=cleaned_options["gender"],
+            occasion=cleaned_options["occasion"],
+            vibe=cleaned_options["vibe"],
+            weather=cleaned_options["weather"],
             user_model_photo=user_model_photo,
-            # Any garment that was not uploaded is saved as empty.
             **optional_files,
         )
 
     except Exception:
-        logger.exception("Style consultation creation failed")
+        logger.exception(
+            "Style consultation creation failed"
+        )
+
         return JsonResponse(
             {
                 "success": False,
-                "message": "We could not create your style consultation.",
+                "message": (
+                    "We could not create your style consultation."
+                ),
             },
             status=500,
         )
 
-    # Remember which guest session owns this consultation.
+    # ------------------------------------------------------
+    # STEP 8: Remember guest consultation ownership
+    # ------------------------------------------------------
     if not request.user.is_authenticated:
-        owned = request.session.get("consultation_ids", [])
+
+        owned = request.session.get(
+            "consultation_ids", []
+        )
+
         owned.append(consultation.id)
+
         request.session["consultation_ids"] = owned
         request.session.modified = True
 
     # ------------------------------------------------------
-    # STEP 5: Create background generation job + spend credit
+    # STEP 9: Create job and consume credit atomically
     # ------------------------------------------------------
-    try:
-        JobQueue.create_style_generation_job(consultation)
+    guest_trial_used = False
 
-        if request.user.is_authenticated:
-            CreditManager.consume_generation(request.user)
+    try:
+
+        with transaction.atomic():
+
+            job, created = (
+                JobQueue.create_style_generation_job(
+                    consultation,
+                    payload={
+                        "credit_charged": False,
+                        "credit_refunded": False,
+                        "credit_type": "generation",
+                    },
+                )
+            )
+
+            # Charge only when a NEW job is created.
+            if created:
+
+                if request.user.is_authenticated:
+
+                    credit_result = (
+                        CreditManager.consume_generation(
+                            request.user
+                        )
+                    )
+
+                    if credit_result is None:
+                        raise ValueError(
+                            "You have no generation credits remaining."
+                        )
+
+                    # Signup generation is free.
+                    # Only purchased credits are refundable.
+                    job.payload = {
+                        "credit_charged": (
+                            credit_result == "credit"
+                        ),
+                        "credit_refunded": False,
+                        "credit_type": "generation",
+                        "generation_source": credit_result,
+                    }
+
+                    job.save(
+                        update_fields=["payload"]
+                    )
+
+                else:
+
+                    guest_trial_used = True
+
+                    job.payload = {
+                        "credit_charged": False,
+                        "credit_refunded": False,
+                        "credit_type": "generation",
+                        "generation_source": "guest",
+                    }
+
+                    job.save(
+                        update_fields=["payload"]
+                    )
+
+        # Reserve the guest trial after the database transaction.
+        if guest_trial_used:
+
+            request.session["free_generation_used"] = True
+            request.session.modified = True
+
+    except ValueError as error:
+
+        return JsonResponse(
+            {
+                "success": False,
+                "requires_upgrade": True,
+                "message": str(error),
+            },
+            status=403,
+        )
 
     except Exception:
-        logger.exception("Style generation job creation failed")
+
+        logger.exception(
+            "Style generation job creation or credit deduction failed"
+        )
+
         return JsonResponse(
             {
                 "success": False,
@@ -333,18 +521,19 @@ def generate_style_look(request):
         )
 
     # ------------------------------------------------------
-    # STEP 6: Redirect to loading / result page
+    # STEP 10: Return loading page URL
     # ------------------------------------------------------
     return JsonResponse(
         {
             "success": True,
             "redirect_url": reverse(
                 "result_view",
-                kwargs={"consultation_id": consultation.id},
+                kwargs={
+                    "consultation_id": consultation.id,
+                },
             ),
         }
     )
-
 
 # ==========================================================
 # Result View
@@ -383,107 +572,232 @@ def result_view(request, consultation_id):
 # Generate Style Evolution
 # ==========================================================
 
+
+
 def generate_style_evolution(request):
 
     if request.method != "POST":
         return JsonResponse(
-            {"success": False, "message": "POST request required."},
+            {
+                "success": False,
+                "message": "POST request required.",
+            },
             status=405,
         )
 
+    # ------------------------------------------------------
+    # STEP 1: Abuse protection
+    # ------------------------------------------------------
     if is_rate_limited(request):
         return rate_limited_response()
 
     # ------------------------------------------------------
-    # Complimentary guest session / credit check
+    # STEP 2: Validate consultation ID
     # ------------------------------------------------------
-    if not request.user.is_authenticated:
-
-        if request.session.get("free_evolution_used", False):
-
-            # Send the guest back to the result page they were on.
-            # Fall back to the style page if the id is missing/invalid.
-            consultation_id = request.POST.get("consultation_id", "")
-
-            if str(consultation_id).isdigit():
-                return_url = reverse(
-                    "result_view",
-                    kwargs={"consultation_id": int(consultation_id)},
-                )
-            else:
-                return_url = reverse("generate_style_look")
-
-            return JsonResponse(
-                {
-                    "success": False,
-                    "requires_signup": True,
-                    "redirect_url": signup_url_with_next(return_url),
-                    "message": (
-                        "Your complimentary Style Evolution "
-                        "has been completed."
-                    ),
-                },
-                status=403,
-            )
-
-    else:
-
-        if not CreditManager.can_evolve(request.user):
-            return JsonResponse(
-                {
-                    "success": False,
-                    "requires_upgrade": True,
-                    "message": (
-                        "You need at least one credit "
-                        "to use Style Evolution."
-                    ),
-                },
-                status=403,
-            )
-
     raw_id = request.POST.get("consultation_id", "")
 
     if not str(raw_id).isdigit():
         return JsonResponse(
-            {"success": False, "message": "Invalid consultation."},
+            {
+                "success": False,
+                "message": "Invalid consultation.",
+            },
             status=400,
         )
 
-    # 404 for missing AND for someone else's consultation.
-    consultation = get_consultation_for_request(request, int(raw_id))
+    # ------------------------------------------------------
+    # STEP 3: Verify consultation ownership
+    # ------------------------------------------------------
+    consultation = get_consultation_for_request(
+        request,
+        int(raw_id),
+    )
 
     try:
-        style_preference = request.POST.get("style_preference", "minimal")
-        extras = request.POST.getlist("extras[]")
 
-        consultation.style_evolution_status = "processing"
-        consultation.save(update_fields=["style_evolution_status"])
-
-        JobQueue.create_style_evolution_job(
-            consultation=consultation,
-            style_preference=style_preference,
-            extras=extras,
+        is_valid_option, style_preference = clean_option(
+            request.POST.get("style_preference", "minimal"),
+            EvolvedLook,
+            "style_preference",
         )
 
-        # Mark complimentary session used / spend credit.
-        if not request.user.is_authenticated:
+        if not is_valid_option:
+            return JsonResponse(
+                {
+                    "success": False,
+                    "message": "Invalid style preference.",
+                },
+                status=400,
+            )
+
+        style_preference = style_preference or "minimal"
+
+        raw_extras = request.POST.getlist("extras[]")
+
+        if len(raw_extras) > MAX_EXTRAS:
+            return JsonResponse(
+                {
+                    "success": False,
+                    "message": "Too many extras selected.",
+                },
+                status=400,
+            )
+
+        extras = []
+
+        for raw_extra in raw_extras:
+
+            is_valid_option, cleaned_extra = clean_option(raw_extra)
+
+            if not is_valid_option:
+                return JsonResponse(
+                    {
+                        "success": False,
+                        "message": "Invalid extra selected.",
+                    },
+                    status=400,
+                )
+
+            if cleaned_extra:
+                extras.append(cleaned_extra)
+
+        guest_trial_used = False
+
+        # --------------------------------------------------
+        # STEP 4: Create job and consume credit atomically
+        # --------------------------------------------------
+        with transaction.atomic():
+
+            # Lock consultation to prevent duplicate jobs.
+            locked_consultation = (
+                StyleConsultation.objects
+                .select_for_update()
+                .get(pk=consultation.pk)
+            )
+
+            # Reuse existing active job if one exists.
+            job, created = (
+                JobQueue.create_style_evolution_job(
+                    consultation=locked_consultation,
+                    style_preference=style_preference,
+                    extras=extras,
+                )
+            )
+
+            # Only charge when a new job is created.
+            if created:
+
+                if request.user.is_authenticated:
+
+                    credit_result = (
+                        CreditManager.consume_style_evolution(
+                            request.user,
+                        )
+                    )
+
+                    if credit_result is None:
+                        raise ValueError(
+                            "You need at least one credit "
+                            "to use Style Evolution."
+                        )
+
+                    # Record the purchased credit deduction.
+                    job.payload = {
+                        **(job.payload or {}),
+                        "credit_charged": (
+                            credit_result == "credit"
+                        ),
+                        "credit_refunded": False,
+                        "credit_type": "style_evolution",
+                        "generation_source": credit_result,
+                    }
+
+                    job.save(
+                        update_fields=["payload"]
+                    )
+
+                else:
+
+                    # Guest complimentary trial.
+                    if request.session.get(
+                        "free_evolution_used",
+                        False,
+                    ):
+                        raise ValueError(
+                            "Your complimentary Style Evolution "
+                            "has already been used. Please sign up."
+                        )
+
+                    guest_trial_used = True
+
+                    job.payload = {
+                        **(job.payload or {}),
+                        "credit_charged": False,
+                        "credit_refunded": False,
+                        "credit_type": "style_evolution",
+                        "generation_source": "guest",
+                    }
+
+                    job.save(
+                        update_fields=["payload"]
+                    )
+
+                # Update consultation status only for new jobs.
+                locked_consultation.style_evolution_status = (
+                    "processing"
+                )
+
+                locked_consultation.save(
+                    update_fields=[
+                        "style_evolution_status"
+                    ]
+                )
+
+        # --------------------------------------------------
+        # STEP 5: Reserve guest trial after transaction
+        # --------------------------------------------------
+        if guest_trial_used:
             request.session["free_evolution_used"] = True
             request.session.modified = True
-        else:
-            CreditManager.consume_style_evolution(request.user)
 
-        return JsonResponse({"success": True, "status": "processing"})
+        # --------------------------------------------------
+        # STEP 6: Return response
+        # --------------------------------------------------
+        return JsonResponse(
+            {
+                "success": True,
+                "status": "processing",
+                "job_id": job.id,
+                "reused": not created,
+            }
+        )
 
-    except Exception as error:
-
-        logger.exception("Style evolution failed to start")
-
-        if consultation is not None:
-            consultation.style_evolution_status = "failed"
-            consultation.save(update_fields=["style_evolution_status"])
+    except ValueError as error:
 
         return JsonResponse(
-            {"success": False, "status": "failed", "message": str(error)},
+            {
+                "success": False,
+                "message": str(error),
+                "requires_upgrade": True,
+            },
+            status=403,
+        )
+
+    except Exception:
+
+        logger.exception(
+            "Style evolution failed to start"
+        )
+
+        return JsonResponse(
+            {
+                "success": False,
+                "status": "failed",
+                "message": (
+                    "We couldn't start Style Evolution. "
+                    "Please try again."
+                ),
+            },
             status=500,
         )
 
@@ -626,222 +940,98 @@ def style_evolution_status(request, consultation_id):
 
 
 # ==========================================================
-# Payments (Razorpay)
+# Payments (Razorpay) - SAFE, IDEMPOTENT CREDIT SETTLEMENT
 # ==========================================================
 
-def sync_pending_payments(user):
+def _settle_razorpay_payment(
+    order_id,
+    payment_entity,
+    signature="",
+    user_id=None,
+):
     """
-    Safety net: credit any recent 'created' payments that Razorpay
-    has actually captured (e.g. the browser closed before verify).
+    Single settlement function for all Razorpay payment methods.
+    A successfully paid order can only credit the wallet once.
     """
 
-    client = razorpay_client()
+    if not isinstance(payment_entity, dict):
+        return False, "Invalid payment data."
 
-    pending = Payment.objects.filter(
-        user=user, status="created"
-    ).order_by("-pk")[:5]
+    payment_id = payment_entity.get("id")
 
-    for p in pending:
-        try:
-            result = client.order.payments(p.razorpay_order_id)
-        except Exception:
-            logger.exception("Payment sync failed for %s", p.razorpay_order_id)
-            continue
+    if not order_id or not payment_id:
+        return False, "Missing order or payment ID."
 
-        for item in result.get("items", []):
-            if item.get("status") == "captured" and item.get("amount") == p.amount:
-                with transaction.atomic():
-                    locked = Payment.objects.select_for_update().get(pk=p.pk)
-                    if locked.status != "paid":
-                        locked.razorpay_payment_id = item.get("id")
-                        locked.status = "paid"
-                        locked.paid_at = timezone.now()
-                        locked.save(
-                            update_fields=[
-                                "razorpay_payment_id",
-                                "status",
-                                "paid_at",
-                            ]
-                        )
-                        CreditManager.add_credits(user, locked.credits)
-                        logger.info(
-                            "Payment sync credited order %s",
-                            p.razorpay_order_id,
-                        )
-                break
+    if payment_entity.get("order_id") != order_id:
+        return False, "Payment/order mismatch."
 
+    if payment_entity.get("status") != "captured":
+        return False, "Payment has not been captured."
 
-def premium_pricing(request):
-    if request.user.is_authenticated:
-        sync_pending_payments(request.user)
-    return render(request, "pricing.html")
-
-@login_required
-def payment_status(request):
-    order_id = request.GET.get("order_id", "")
-
-    sync_pending_payments(request.user)
-
-    payment = Payment.objects.filter(
-        user=request.user, razorpay_order_id=order_id
-    ).first()
-    credits = Profile.objects.get(user=request.user).credits
-
-    return JsonResponse({
-        "paid": bool(payment and payment.status == "paid"),
-        "credits": credits,
-    })
-
-
-@login_required
-def create_razorpay_order(request):
-
-    if request.method != "POST":
-        return JsonResponse(
-            {"success": False, "message": "POST request required."},
-            status=405,
-        )
-
-    plan_key = request.POST.get("plan")
-    plan = RAZORPAY_PLANS.get(plan_key)
-
-    if not plan:
-        return JsonResponse(
-            {"success": False, "message": "Invalid plan selected."},
-            status=400,
-        )
+    if payment_entity.get("currency") != "INR":
+        return False, "Payment currency mismatch."
 
     try:
-        client = razorpay_client()
+        amount = int(payment_entity.get("amount"))
+    except (TypeError, ValueError):
+        return False, "Invalid payment amount."
 
-        razorpay_order = client.order.create(
-            {
-                "amount": plan["amount"],
-                "currency": "INR",
-                "receipt": (
-                    f"styriva_{request.user.id}_"
-                    f"{timezone.now().timestamp()}"
-                ),
-            }
-        )
-
-        Payment.objects.create(
-            user=request.user,
-            plan=plan_key,
-            amount=plan["amount"],
-            credits=plan["credits"],
-            razorpay_order_id=razorpay_order["id"],
-            status="created",
-        )
-
-        return JsonResponse(
-            {
-                "success": True,
-                "order_id": razorpay_order["id"],
-                "amount": plan["amount"],
-                "currency": "INR",
-                "key_id": settings.RAZORPAY_KEY_ID,
-                "plan": plan_key,
-                "credits": plan["credits"],
-            }
-        )
-
-    except Exception as error:
-        logger.exception("Razorpay order creation failed")
-        return JsonResponse(
-            {"success": False, "message": str(error)},
-            status=500,
-        )
-
-
-@login_required
-@transaction.atomic
-def verify_razorpay_payment(request):
-
-    if request.method != "POST":
-        return JsonResponse(
-            {"success": False, "message": "POST request required."},
-            status=405,
-        )
-
-    razorpay_order_id = request.POST.get("razorpay_order_id")
-    razorpay_payment_id = request.POST.get("razorpay_payment_id")
-    razorpay_signature = request.POST.get("razorpay_signature")
-
-    if not all([razorpay_order_id, razorpay_payment_id, razorpay_signature]):
-        return JsonResponse(
-            {"success": False, "message": "Missing payment information."},
-            status=400,
-        )
-
-    try:
-        client = razorpay_client()
-
+    with transaction.atomic():
         payment = (
             Payment.objects
             .select_for_update()
-            .get(
-                razorpay_order_id=razorpay_order_id,
-                user=request.user,
-            )
+            .filter(razorpay_order_id=order_id)
+            .first()
         )
 
-        # Prevent duplicate crediting
+        if payment is None:
+            return False, "Payment order not found."
+
+        if user_id is not None and payment.user_id != user_id:
+            return False, "Payment order not found."
+
+        if amount != payment.amount:
+            logger.warning(
+                "Razorpay amount mismatch for order %s",
+                order_id,
+            )
+            return False, "Payment amount mismatch."
+
         if payment.status == "paid":
-            return JsonResponse(
-                {
-                    "success": True,
-                    "message": "Payment already processed.",
-                    "credits": request.user.profile.credits,
-                }
-            )
+            if payment.razorpay_payment_id == payment_id:
+                return True, "Payment already processed."
 
-        # Verify Razorpay signature
-        client.utility.verify_payment_signature(
-            {
-                "razorpay_order_id": razorpay_order_id,
-                "razorpay_payment_id": razorpay_payment_id,
-                "razorpay_signature": razorpay_signature,
-            }
+            logger.error(
+                "Payment ID mismatch for already-paid order %s. "
+                "Stored payment ID: %s; incoming payment ID: %s",
+                order_id,
+                payment.razorpay_payment_id,
+                payment_id,
+            )
+            return False, "This order is already linked to a different payment."
+
+        duplicate_payment = (
+            Payment.objects
+            .filter(razorpay_payment_id=payment_id)
+            .exclude(pk=payment.pk)
+            .exists()
         )
 
-        # Fetch payment from Razorpay (wait briefly for capture)
-        razorpay_payment = client.payment.fetch(razorpay_payment_id)
-
-        for _ in range(4):
-            if razorpay_payment.get("status") == "captured":
-                break
-            time.sleep(1.5)
-            razorpay_payment = client.payment.fetch(razorpay_payment_id)
-
-        # Payment must belong to this order
-        if razorpay_payment.get("order_id") != razorpay_order_id:
-            return JsonResponse(
-                {"success": False, "message": "Payment/order mismatch."},
-                status=400,
+        if duplicate_payment:
+            logger.error(
+                "Razorpay payment ID %s is already linked.",
+                payment_id,
             )
+            return False, "Payment has already been processed."
 
-        # Amount must match our database
-        if razorpay_payment.get("amount") != payment.amount:
-            return JsonResponse(
-                {"success": False, "message": "Payment amount mismatch."},
-                status=400,
-            )
+        payment.razorpay_payment_id = payment_id
 
-        # Only captured payments receive credits
-        if razorpay_payment.get("status") != "captured":
-            return JsonResponse(
-                {
-                    "success": False,
-                    "message": "Payment has not been captured yet.",
-                },
-                status=400,
-            )
+        if signature:
+            payment.razorpay_signature = signature
 
-        payment.razorpay_payment_id = razorpay_payment_id
-        payment.razorpay_signature = razorpay_signature
         payment.status = "paid"
         payment.paid_at = timezone.now()
+
         payment.save(
             update_fields=[
                 "razorpay_payment_id",
@@ -851,34 +1041,278 @@ def verify_razorpay_payment(request):
             ]
         )
 
-        CreditManager.add_credits(request.user, payment.credits)
+        CreditManager.add_credits(
+            payment.user,
+            payment.credits,
+        )
 
+        logger.info(
+            "Successfully credited %s credits for order %s.",
+            payment.credits,
+            order_id,
+        )
+
+    return True, "Payment processed successfully."
+
+
+def sync_pending_payments(user):
+    """Recover captured payments if checkout verification was interrupted."""
+
+    try:
+        client = razorpay_client()
+    except Exception:
+        logger.exception("Could not initialize Razorpay client.")
+        return
+
+    pending = Payment.objects.filter(
+        user=user,
+        status="created",
+    ).order_by("-pk")[:5]
+
+    for payment in pending:
+        try:
+            result = client.order.payments(
+                payment.razorpay_order_id
+            )
+
+            for item in result.get("items", []):
+                if (
+                    item.get("status") != "captured"
+                    or item.get("order_id") != payment.razorpay_order_id
+                    or item.get("currency") != "INR"
+                    or item.get("amount") != payment.amount
+                ):
+                    continue
+
+                success, message = _settle_razorpay_payment(
+                    order_id=payment.razorpay_order_id,
+                    payment_entity=item,
+                    user_id=user.id,
+                )
+
+                if success:
+                    logger.info(
+                        "Payment sync for order %s: %s",
+                        payment.razorpay_order_id,
+                        message,
+                    )
+
+                break
+
+        except Exception:
+            logger.exception(
+                "Payment sync failed for order %s.",
+                payment.razorpay_order_id,
+            )
+
+
+def premium_pricing(request):
+    if request.user.is_authenticated:
+        sync_pending_payments(request.user)
+
+    return render(request, "pricing.html")
+
+
+@login_required
+def payment_status(request):
+    order_id = request.GET.get("order_id", "")
+
+    sync_pending_payments(request.user)
+
+    payment = Payment.objects.filter(
+        user=request.user,
+        razorpay_order_id=order_id,
+    ).first()
+
+    credits = Profile.objects.get(
+        user=request.user
+    ).credits
+
+    return JsonResponse({
+        "paid": bool(payment and payment.status == "paid"),
+        "credits": credits,
+    })
+
+
+@login_required
+@require_POST
+def create_razorpay_order(request):
+    plan_key = request.POST.get("plan")
+    plan = RAZORPAY_PLANS.get(plan_key)
+
+    if not plan:
         return JsonResponse(
             {
-                "success": True,
-                "message": f"{payment.credits} credits added successfully.",
-                "credits": request.user.profile.credits,
-            }
-        )
-
-    except Payment.DoesNotExist:
-        return JsonResponse(
-            {"success": False, "message": "Payment order not found."},
-            status=404,
-        )
-
-    except razorpay.errors.SignatureVerificationError:
-        return JsonResponse(
-            {"success": False, "message": "Invalid payment signature."},
+                "success": False,
+                "message": "Invalid plan selected.",
+            },
             status=400,
         )
 
-    except Exception as error:
-        logger.exception("Razorpay payment verification failed")
+    try:
+        client = razorpay_client()
+
+        receipt = (
+            f"styriva_{request.user.id}_"
+            f"{timezone.now().timestamp()}"
+        )
+
+        razorpay_order = client.order.create({
+            "amount": plan["amount"],
+            "currency": "INR",
+            "receipt": receipt,
+        })
+
+        order_id = razorpay_order.get("id")
+
+        if not order_id:
+            raise ValueError(
+                "Razorpay did not return an order ID."
+            )
+
+        Payment.objects.create(
+            user=request.user,
+            plan=plan_key,
+            amount=plan["amount"],
+            credits=plan["credits"],
+            razorpay_order_id=order_id,
+            status="created",
+        )
+
+        return JsonResponse({
+            "success": True,
+            "order_id": order_id,
+            "amount": plan["amount"],
+            "currency": "INR",
+            "key_id": settings.RAZORPAY_KEY_ID,
+            "plan": plan_key,
+            "credits": plan["credits"],
+        })
+
+    except Exception:
+        logger.exception("Razorpay order creation failed.")
+
         return JsonResponse(
-            {"success": False, "message": str(error)},
+            {
+                "success": False,
+                "message": (
+                    "We could not create your payment order. "
+                    "Please try again."
+                ),
+            },
             status=500,
         )
+
+
+@login_required
+@require_POST
+def verify_razorpay_payment(request):
+    order_id = request.POST.get("razorpay_order_id")
+    payment_id = request.POST.get("razorpay_payment_id")
+    signature = request.POST.get("razorpay_signature")
+
+    if not all([order_id, payment_id, signature]):
+        return JsonResponse(
+            {
+                "success": False,
+                "message": "Missing payment information.",
+            },
+            status=400,
+        )
+
+    payment_record = Payment.objects.filter(
+        razorpay_order_id=order_id,
+        user=request.user,
+    ).first()
+
+    if payment_record is None:
+        return JsonResponse(
+            {
+                "success": False,
+                "message": "Payment order not found.",
+            },
+            status=404,
+        )
+
+    try:
+        client = razorpay_client()
+
+        client.utility.verify_payment_signature({
+            "razorpay_order_id": order_id,
+            "razorpay_payment_id": payment_id,
+            "razorpay_signature": signature,
+        })
+
+        razorpay_payment = client.payment.fetch(payment_id)
+
+        for _ in range(4):
+            if razorpay_payment.get("status") == "captured":
+                break
+
+            time.sleep(1.5)
+            razorpay_payment = client.payment.fetch(payment_id)
+
+        if razorpay_payment.get("id") != payment_id:
+            return JsonResponse(
+                {
+                    "success": False,
+                    "message": "Payment ID mismatch.",
+                },
+                status=400,
+            )
+
+        success, message = _settle_razorpay_payment(
+            order_id=order_id,
+            payment_entity=razorpay_payment,
+            signature=signature,
+            user_id=request.user.id,
+        )
+
+        if not success:
+            return JsonResponse(
+                {
+                    "success": False,
+                    "message": message,
+                },
+                status=400,
+            )
+
+        credits = Profile.objects.get(
+            user=request.user
+        ).credits
+
+        return JsonResponse({
+            "success": True,
+            "message": message,
+            "credits": credits,
+        })
+
+    except razorpay.errors.SignatureVerificationError:
+        return JsonResponse(
+            {
+                "success": False,
+                "message": "Invalid payment signature.",
+            },
+            status=400,
+        )
+
+    except Exception:
+        logger.exception(
+            "Razorpay payment verification failed."
+        )
+
+        return JsonResponse(
+            {
+                "success": False,
+                "message": (
+                    "We could not verify your payment. "
+                    "Please check your payment status before trying again."
+                ),
+            },
+            status=500,
+        )
+
+
 @csrf_exempt
 @require_POST
 def razorpay_callback(request):
@@ -889,112 +1323,150 @@ def razorpay_callback(request):
     if not all([order_id, payment_id, signature]):
         return redirect("premium")
 
-    client = razorpay_client()
-
     try:
+        client = razorpay_client()
+
         client.utility.verify_payment_signature({
             "razorpay_order_id": order_id,
             "razorpay_payment_id": payment_id,
             "razorpay_signature": signature,
         })
 
-        rp = client.payment.fetch(payment_id)
+        razorpay_payment = client.payment.fetch(payment_id)
 
         for _ in range(4):
-            if rp.get("status") == "captured":
+            if razorpay_payment.get("status") == "captured":
                 break
-            time.sleep(1.5)
-            rp = client.payment.fetch(payment_id)
 
-        with transaction.atomic():
-            payment = (
-                Payment.objects.select_for_update()
-                .filter(razorpay_order_id=order_id)
-                .first()
+            time.sleep(1.5)
+            razorpay_payment = client.payment.fetch(payment_id)
+
+        if razorpay_payment.get("id") != payment_id:
+            logger.warning(
+                "Razorpay callback payment ID mismatch for order %s.",
+                order_id,
+            )
+            return redirect("premium")
+
+        success, message = _settle_razorpay_payment(
+            order_id=order_id,
+            payment_entity=razorpay_payment,
+            signature=signature,
+        )
+
+        if not success:
+            logger.warning(
+                "Razorpay callback did not settle order %s: %s",
+                order_id,
+                message,
             )
 
-            if (
-                payment
-                and payment.status != "paid"
-                and rp.get("order_id") == order_id
-                and rp.get("amount") == payment.amount
-                and rp.get("status") == "captured"
-            ):
-                payment.razorpay_payment_id = payment_id
-                payment.razorpay_signature = signature
-                payment.status = "paid"
-                payment.paid_at = timezone.now()
-                payment.save(update_fields=[
-                    "razorpay_payment_id", "razorpay_signature",
-                    "status", "paid_at",
-                ])
-                CreditManager.add_credits(payment.user, payment.credits)
-
     except Exception:
-        logger.exception("Razorpay callback failed")
+        logger.exception("Razorpay callback failed.")
 
     return redirect("premium")
+
 
 @csrf_exempt
 @require_POST
 def razorpay_webhook(request):
+    """Verify and process trusted Razorpay payment events."""
 
-    # Without a configured secret, signatures can be forged with an
-    # empty key, so refuse every call rather than trust it.
-    if not settings.RAZORPAY_WEBHOOK_SECRET:
-        logger.error("Razorpay webhook called but RAZORPAY_WEBHOOK_SECRET is not set")
+    webhook_secret = getattr(
+        settings,
+        "RAZORPAY_WEBHOOK_SECRET",
+        "",
+    )
+
+    if not webhook_secret:
+        logger.error(
+            "Razorpay webhook rejected: webhook secret is not configured."
+        )
         return HttpResponse(status=503)
 
-    signature = request.headers.get("X-Razorpay-Signature", "")
-    body = request.body.decode("utf-8")
-
-    client = razorpay_client()
+    signature = request.headers.get(
+        "X-Razorpay-Signature",
+        "",
+    )
 
     try:
-        client.utility.verify_webhook_signature(
-            body, signature, settings.RAZORPAY_WEBHOOK_SECRET
-        )
-    except Exception:
-        logger.warning("Razorpay webhook: invalid signature")
+        body = request.body.decode("utf-8")
+    except UnicodeDecodeError:
         return HttpResponse(status=400)
 
-    event = json.loads(body)
+    try:
+        client = razorpay_client()
 
-    if event.get("event") not in ("payment.captured", "order.paid"):
-        return HttpResponse(status=200)
-
-    entity = event["payload"]["payment"]["entity"]
-    order_id = entity.get("order_id")
-
-    with transaction.atomic():
-
-        payment = (
-            Payment.objects
-            .select_for_update()
-            .filter(razorpay_order_id=order_id)
-            .first()
+        client.utility.verify_webhook_signature(
+            body,
+            signature,
+            webhook_secret,
         )
 
-        if payment is None:
-            logger.warning("Razorpay webhook: order %s not found", order_id)
-            return HttpResponse(status=200)
+    except Exception:
+        logger.warning(
+            "Razorpay webhook signature verification failed."
+        )
+        return HttpResponse(status=400)
 
-        if payment.status == "paid":
-            return HttpResponse(status=200)
+    try:
+        event = json.loads(body)
+    except json.JSONDecodeError:
+        logger.warning("Razorpay webhook contained invalid JSON.")
+        return HttpResponse(status=400)
 
-        if entity.get("amount") != payment.amount:
-            logger.warning("Razorpay webhook: amount mismatch for %s", order_id)
-            return HttpResponse(status=200)
+    event_type = event.get("event")
 
-        payment.razorpay_payment_id = entity.get("id")
-        payment.status = "paid"
-        payment.paid_at = timezone.now()
-        payment.save(update_fields=["razorpay_payment_id", "status", "paid_at"])
+    if event_type not in ("payment.captured", "order.paid"):
+        return HttpResponse(status=200)
 
-        CreditManager.add_credits(payment.user, payment.credits)
+    payload = event.get("payload") or {}
+    payment_data = payload.get("payment") or {}
+    entity = payment_data.get("entity")
 
-    logger.info("Razorpay webhook: credited order %s", order_id)
-    return HttpResponse(status=200)
+    if not isinstance(entity, dict):
+        logger.warning(
+            "Razorpay %s webhook did not contain payment details.",
+            event_type,
+        )
+        return HttpResponse(status=500)
+
+    order_id = entity.get("order_id")
+
+    if not order_id:
+        logger.warning(
+            "Razorpay webhook did not contain an order ID."
+        )
+        return HttpResponse(status=500)
+
+    try:
+        success, message = _settle_razorpay_payment(
+            order_id=order_id,
+            payment_entity=entity,
+        )
+
+        if not success:
+            logger.error(
+                "Razorpay webhook settlement failed for order %s: %s",
+                order_id,
+                message,
+            )
+            return HttpResponse(status=500)
+
+        logger.info(
+            "Razorpay webhook processed for order %s: %s",
+            order_id,
+            message,
+        )
+
+        return HttpResponse(status=200)
+
+    except Exception:
+        logger.exception(
+            "Unexpected error while settling Razorpay order %s.",
+            order_id,
+        )
+        return HttpResponse(status=500)
 
 
 # ==========================================================
@@ -1122,6 +1594,31 @@ def style_my_piece(request):
             status=400,
         )
 
+    # These options reach AI prompts, so validate before any charge.
+    is_valid_option, occasion = clean_option(
+        request.POST.get("occasion", ""),
+        PieceStyling,
+        "occasion",
+    )
+
+    if not is_valid_option:
+        return JsonResponse(
+            {"success": False, "message": "Invalid occasion."},
+            status=400,
+        )
+
+    is_valid_option, style_preference = clean_option(
+        request.POST.get("style_preference", ""),
+        PieceStyling,
+        "style_preference",
+    )
+
+    if not is_valid_option:
+        return JsonResponse(
+            {"success": False, "message": "Invalid style preference."},
+            status=400,
+        )
+
     try:
         with transaction.atomic():
 
@@ -1170,8 +1667,8 @@ def style_my_piece(request):
                 user=request.user if request.user.is_authenticated else None,
                 garment_image=garment_image,
                 garment_type=garment_type,
-                occasion=request.POST.get("occasion", ""),
-                style_preference=request.POST.get("style_preference", ""),
+                occasion=occasion,
+                style_preference=style_preference,
             )
 
             # Queue its first look.
@@ -1363,7 +1860,8 @@ def generate_next_piece_look(request, piece_id):
             request.POST.get("expected_look_number", "")
         )
 
-        if expected_number < 1:
+        # Reject impossible look numbers BEFORE any credit is charged.
+        if expected_number < 1 or expected_number > MAX_PIECE_LOOKS:
             raise ValueError
 
         with transaction.atomic():
@@ -1440,15 +1938,24 @@ def generate_next_piece_look(request, piece_id):
                     request.user
                 )
 
-                # Check whether this exact look was already charged.
-                already_charged = Job.objects.filter(
-                    piece_styling=locked_piece,
-                    job_type=JobType.PIECE_STYLING,
-                    payload__look_number=expected_number,
-                    payload__credit_charged=True,
-                ).exclude(
-                    payload__credit_refunded=True
-                ).exists()
+                # Check whether this exact look was already charged
+                # and not refunded. Lock that job so a refund running
+                # at the same moment cannot race with this retry.
+                previous_charged_job = (
+                    Job.objects
+                    .select_for_update()
+                    .filter(
+                        piece_styling=locked_piece,
+                        job_type=JobType.PIECE_STYLING,
+                        payload__look_number=expected_number,
+                        payload__credit_charged=True,
+                    )
+                    .exclude(payload__credit_refunded=True)
+                    .order_by("-created_at")
+                    .first()
+                )
+
+                already_charged = previous_charged_job is not None
 
                 # First six account-wide looks are free.
                 # Every additional look costs one credit.
@@ -1479,6 +1986,26 @@ def generate_next_piece_look(request, piece_id):
 
                     else:
                         credit_result = profile.credits
+
+                        # The earlier paid charge now belongs to this
+                        # retry. Stop the old job from being refunded,
+                        # otherwise one payment could be refunded twice.
+                        previous_payload = (
+                            previous_charged_job.payload or {}
+                        )
+
+                        if not previous_payload.get(
+                            "credit_refund_skipped"
+                        ):
+                            previous_payload["credit_refund_skipped"] = (
+                                "charge_reused_for_retry"
+                            )
+
+                            previous_charged_job.payload = previous_payload
+
+                            previous_charged_job.save(
+                                update_fields=["payload"]
+                            )
 
                     credit_charged = True
 

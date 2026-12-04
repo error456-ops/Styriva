@@ -1,3 +1,4 @@
+import logging
 import os
 
 from django.conf import settings
@@ -18,7 +19,7 @@ from selfmirror.models import (
 
 from selfmirror.piece_styling_engine import PieceStylingEngine
 
-from accounts.services import CreditManager
+logger = logging.getLogger(__name__)
 
 
 # ==============================================================
@@ -63,7 +64,7 @@ class JobDispatcher:
 
     # ==========================================================
     # Job Router
-    # ==============================================================
+    # ==========================================================
 
     @staticmethod
     def execute(job):
@@ -92,7 +93,7 @@ class JobDispatcher:
 
     # ==========================================================
     # Style Generation - EXISTING PIPELINE
-    # ==============================================================
+    # ==========================================================
 
     @staticmethod
     def handle_style_generation(job):
@@ -105,6 +106,25 @@ class JobDispatcher:
                 "Style generation job does not "
                 "have a consultation."
             )
+
+        # If this job is run twice, do not generate (and pay AI
+        # costs for) a second look for the same consultation.
+        existing_look = (
+            GeneratedLook.objects
+            .filter(consultation=consultation)
+            .order_by("-created_at")
+            .first()
+        )
+
+        if existing_look is not None:
+
+            logger.info(
+                "Style generation skipped for consultation %s: "
+                "a look already exists.",
+                consultation.id,
+            )
+
+            return existing_look
 
         engine = StyleEngine(consultation.id)
 
@@ -175,14 +195,16 @@ class JobDispatcher:
             ),
         )
 
-        print("Style Generation completed.")
-        print("Generated Look ID:", generated_look.id)
+        logger.info(
+            "Style generation completed. Generated look ID: %s",
+            generated_look.id,
+        )
 
         return generated_look
 
     # ==========================================================
     # Style Evolution - EXISTING PIPELINE
-    # ==============================================================
+    # ==========================================================
 
     @staticmethod
     def handle_style_evolution(job):
@@ -195,12 +217,14 @@ class JobDispatcher:
             .latest("created_at")
         )
 
-        style_preference = job.payload.get(
+        payload = job.payload or {}
+
+        style_preference = payload.get(
             "style_preference",
             ""
         )
 
-        extras = job.payload.get("extras", [])
+        extras = payload.get("extras", [])
 
         engine = StyleEvolution(
 
@@ -216,6 +240,12 @@ class JobDispatcher:
         )
 
         result = engine.evolve()
+
+        if not result or not result.get("generated_image"):
+
+            raise RuntimeError(
+                "Style evolution did not return a generated image."
+            )
 
         evolved = EvolvedLook(
 
@@ -248,13 +278,16 @@ class JobDispatcher:
 
         evolved.save()
 
-        print("Style Evolution completed.")
+        logger.info(
+            "Style evolution completed. Evolved look ID: %s",
+            evolved.id,
+        )
 
         return evolved
 
     # ==========================================================
     # Image Processing - EXISTING
-    # ==============================================================
+    # ==========================================================
 
     @staticmethod
     def handle_image_processing(job):
@@ -266,7 +299,7 @@ class JobDispatcher:
 
     # ==========================================================
     # STYLE MY PIECE - ONE LOOK PER JOB
-    # ==============================================================
+    # ==========================================================
 
     @staticmethod
     def handle_piece_styling(job):
@@ -279,8 +312,7 @@ class JobDispatcher:
                 "Piece Styling job has no PieceStyling record."
             )
 
-        piece.status = "processing"
-        piece.save(update_fields=["status"])
+        payload = job.payload or {}
 
         try:
 
@@ -288,19 +320,59 @@ class JobDispatcher:
             # has already advanced the next look number.
             piece.refresh_from_db()
 
-            look_number = piece.next_look_number
+            next_number = piece.next_look_number
 
-            if look_number > PieceStylingEngine.NUMBER_OF_LOOKS:
+            # The look number the user was charged for (or got free).
+            # Older jobs without a stored number fall back to the
+            # next expected look.
+            paid_number = payload.get("look_number") or next_number
 
-                piece.status = "completed"
-                piece.save(update_fields=["status"])
+            if paid_number > PieceStylingEngine.NUMBER_OF_LOOKS:
+
+                # Raising (instead of returning "done") lets the
+                # worker refund the credit for an impossible look.
+                raise RuntimeError(
+                    f"Look {paid_number} is beyond the "
+                    f"{PieceStylingEngine.NUMBER_OF_LOOKS} allowed looks."
+                )
+
+            # Duplicate run: this look was already generated.
+            # Do nothing, so a re-run never creates a free extra look.
+            already_done = (
+                paid_number < next_number
+                or PieceStylingResult.objects.filter(
+                    piece_styling=piece,
+                    order=paid_number,
+                ).exists()
+            )
+
+            if already_done:
+
+                logger.info(
+                    "Piece styling look %s for piece %s skipped: "
+                    "already generated.",
+                    paid_number,
+                    piece.id,
+                )
 
                 return {
                     "piece_styling_id": piece.id,
                     "status": "completed",
-                    "message": "All six looks have already been generated.",
-                    "look_number": None,
+                    "look_number": paid_number,
+                    "message": "This look was already generated.",
                 }
+
+            if paid_number > next_number:
+
+                raise RuntimeError(
+                    f"Look {paid_number} requested out of order. "
+                    f"Expected look {next_number}."
+                )
+
+            look_number = paid_number
+
+            piece.status = "processing"
+            piece.save(update_fields=["status"])
 
             # Generate exactly one look.
             engine = PieceStylingEngine(piece.id)
@@ -375,13 +447,13 @@ class JobDispatcher:
                     ]
                 )
 
-            print(
-                f"Style My Piece look {look_number} completed."
-            )
-            print("Piece Styling ID:", piece.id)
-            print(
-                f"Looks generated: {piece.results.count()}/"
-                f"{PieceStylingEngine.NUMBER_OF_LOOKS}"
+            logger.info(
+                "Style My Piece look %s completed for piece %s "
+                "(%s/%s looks generated).",
+                look_number,
+                piece.id,
+                piece.results.count(),
+                PieceStylingEngine.NUMBER_OF_LOOKS,
             )
 
             return {
