@@ -67,6 +67,23 @@ def transfer_guest_piece_stylings(request, user):
     return latest_piece_id
 
 
+def transfer_guest_consultations(request, user):
+    """Attach this browser's guest consultations to the user who just authenticated."""
+    ids = []
+    for cid in request.session.get("consultation_ids", []):
+        try:
+            ids.append(int(cid))
+        except (TypeError, ValueError):
+            continue
+
+    if ids:
+        StyleConsultation.objects.filter(
+            pk__in=ids, user__isnull=True
+        ).update(user=user)
+
+    request.session.pop("consultation_ids", None)
+
+
 def post_auth_redirect(request, user):
     """
     Decide where to send the user after signup/login.
@@ -82,6 +99,7 @@ def post_auth_redirect(request, user):
         next_url = None
 
     piece_id = transfer_guest_piece_stylings(request, user)
+    transfer_guest_consultations(request, user)
 
     if next_url:
         # Only resume a piece if they came from Style My Piece

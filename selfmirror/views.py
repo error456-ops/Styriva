@@ -7,7 +7,7 @@ import razorpay
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
-from django.http import HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -103,6 +103,31 @@ def rate_limited_response():
 def signup_url_with_next(next_url):
     """Build /signup/?next=<where the user should return after signup>."""
     return reverse("signup") + "?" + urlencode({"next": next_url})
+
+
+def can_access_consultation(request, consultation):
+    """
+    A consultation may only be viewed or modified by its owner.
+    Account consultations belong to that user; guest consultations
+    belong to the browser session that created them.
+    """
+    if consultation.user_id is not None:
+        return (
+            request.user.is_authenticated
+            and consultation.user_id == request.user.id
+        )
+
+    return consultation.id in request.session.get("consultation_ids", [])
+
+
+def get_consultation_for_request(request, consultation_id):
+    """Return the consultation or raise 404 (never reveal that it exists)."""
+    consultation = get_object_or_404(StyleConsultation, id=consultation_id)
+
+    if not can_access_consultation(request, consultation):
+        raise Http404("Consultation not found.")
+
+    return consultation
 
 
 def razorpay_client():
@@ -278,6 +303,13 @@ def generate_style_look(request):
             status=500,
         )
 
+    # Remember which guest session owns this consultation.
+    if not request.user.is_authenticated:
+        owned = request.session.get("consultation_ids", [])
+        owned.append(consultation.id)
+        request.session["consultation_ids"] = owned
+        request.session.modified = True
+
     # ------------------------------------------------------
     # STEP 5: Create background generation job + spend credit
     # ------------------------------------------------------
@@ -320,7 +352,7 @@ def generate_style_look(request):
 
 def result_view(request, consultation_id):
 
-    consultation = get_object_or_404(StyleConsultation, id=consultation_id)
+    consultation = get_consultation_for_request(request, consultation_id)
 
     generated_look = (
         GeneratedLook.objects
@@ -409,14 +441,18 @@ def generate_style_evolution(request):
                 status=403,
             )
 
-    consultation = None
+    raw_id = request.POST.get("consultation_id", "")
 
-    try:
-        consultation = get_object_or_404(
-            StyleConsultation,
-            id=request.POST.get("consultation_id"),
+    if not str(raw_id).isdigit():
+        return JsonResponse(
+            {"success": False, "message": "Invalid consultation."},
+            status=400,
         )
 
+    # 404 for missing AND for someone else's consultation.
+    consultation = get_consultation_for_request(request, int(raw_id))
+
+    try:
         style_preference = request.POST.get("style_preference", "minimal")
         extras = request.POST.getlist("extras[]")
 
@@ -458,7 +494,7 @@ def generate_style_evolution(request):
 
 def generation_status(request, consultation_id):
 
-    consultation = get_object_or_404(StyleConsultation, id=consultation_id)
+    consultation = get_consultation_for_request(request, consultation_id)
 
     generated_look = (
         GeneratedLook.objects
@@ -516,7 +552,7 @@ def generation_status(request, consultation_id):
 
 def style_evolution_status(request, consultation_id):
 
-    consultation = get_object_or_404(StyleConsultation, id=consultation_id)
+    consultation = get_consultation_for_request(request, consultation_id)
 
     evolved = (
         EvolvedLook.objects
@@ -902,6 +938,12 @@ def razorpay_callback(request):
 @csrf_exempt
 @require_POST
 def razorpay_webhook(request):
+
+    # Without a configured secret, signatures can be forged with an
+    # empty key, so refuse every call rather than trust it.
+    if not settings.RAZORPAY_WEBHOOK_SECRET:
+        logger.error("Razorpay webhook called but RAZORPAY_WEBHOOK_SECRET is not set")
+        return HttpResponse(status=503)
 
     signature = request.headers.get("X-Razorpay-Signature", "")
     body = request.body.decode("utf-8")
