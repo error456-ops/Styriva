@@ -1,4 +1,5 @@
 from .models import StyleConsultation
+from .image_utils import local_path
 
 
 class InputModule:
@@ -63,7 +64,7 @@ class InputModule:
                 self.consultation.weather,
 
             "user_model_photo":
-                self.consultation.user_model_photo.url,
+                local_path(self.consultation.user_model_photo),
         }
 
         # ==========================================
@@ -87,7 +88,7 @@ class InputModule:
 
                 if field:
 
-                    data[field_name] = field.url
+                    data[field_name] = local_path(field)
 
         # ==========================================
         # Helper flags for the next modules

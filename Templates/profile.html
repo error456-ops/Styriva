@@ -94,7 +94,7 @@ My Profile | STYRIVA
                 {% if look.generated_image %}
 
                     <img
-                        src="{{ look.generated_image.url|cl_opt:'f_auto,q_auto,w_500' }}"
+                        src="{{ look.generated_image.url }}"
                         alt="{{ look.title }}"
                         class="look-image"
                     >
@@ -170,7 +170,7 @@ My Profile | STYRIVA
                 {% if look.generated_image %}
 
                     <img
-                        src="{{ look.generated_image.url|cl_opt:'f_auto,q_auto,w_500' }}"
+                        src="{{ look.generated_image.url }}"
                         alt="{{ look.title|default:'Styled Piece Look' }}"
                         class="look-image"
                     >

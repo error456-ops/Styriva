@@ -145,3 +145,60 @@ class PieceOwnershipTests(TestCase):
         request.user = SimpleNamespace(is_authenticated=False, id=None)
         request.session = {"style_my_piece_ids": [self.piece.pk]}
         self.assertIsNone(get_piece_for_request(request, self.piece.pk))
+
+
+class PrivateMediaOwnershipTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.owner = User.objects.create_user(
+            username="media-owner", password="StrongPassword123!"
+        )
+        self.other_user = User.objects.create_user(
+            username="media-other", password="StrongPassword123!"
+        )
+        from .models import StyleConsultation, GeneratedLook
+        self.consultation = StyleConsultation.objects.create(
+            user=self.owner,
+            occasion="casual",
+            vibe="minimal",
+            weather="mild",
+            user_model_photo="user_model_photos/owner-photo.jpg",
+        )
+        self.look = GeneratedLook.objects.create(
+            consultation=self.consultation,
+            title="Private outfit",
+            generated_image="generated_looks/owner-look.jpg",
+        )
+
+    def test_owner_can_resolve_their_generated_image(self):
+        from media_manager.private_media import _find_authorized_field
+        request = RequestFactory().get("/private-media/")
+        request.user = self.owner
+        request.session = {}
+        field_file = _find_authorized_field(
+            request, "generated_looks/owner-look.jpg"
+        )
+        self.assertEqual(field_file.name, "generated_looks/owner-look.jpg")
+
+    def test_other_user_cannot_resolve_generated_image(self):
+        from django.http import Http404
+        from media_manager.private_media import _find_authorized_field
+        request = RequestFactory().get("/private-media/")
+        request.user = self.other_user
+        request.session = {}
+        with self.assertRaises(Http404):
+            _find_authorized_field(
+                request, "generated_looks/owner-look.jpg"
+            )
+
+    def test_guest_without_owning_session_cannot_resolve_user_image(self):
+        from types import SimpleNamespace
+        from django.http import Http404
+        from media_manager.private_media import _find_authorized_field
+        request = RequestFactory().get("/private-media/")
+        request.user = SimpleNamespace(is_authenticated=False, id=None)
+        request.session = {"consultation_ids": []}
+        with self.assertRaises(Http404):
+            _find_authorized_field(
+                request, "user_model_photos/owner-photo.jpg"
+            )

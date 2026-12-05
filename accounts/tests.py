@@ -79,3 +79,56 @@ class AuthenticationSecurityTests(TestCase):
         self.assertTrue(keys)
         self.assertNotIn("account-holder@example.com", "".join(keys))
         self.assertNotIn("127.0.0.1", "".join(keys))
+
+
+class CreditManagerTests(TestCase):
+    def setUp(self):
+        from .models import Profile, UserUsage
+
+        self.user = User.objects.create_user(
+            username="credit-holder",
+            email="credit-holder@example.com",
+            password="StrongPassword123!",
+        )
+        self.profile = Profile.objects.get(user=self.user)
+        self.usage = UserUsage.objects.get(user=self.user)
+
+    def test_signup_generation_is_consumed_once_then_paid_credit_is_used(self):
+        from .services import CreditManager
+
+        self.profile.credits = 2
+        self.profile.save(update_fields=["credits"])
+
+        self.assertEqual(CreditManager.consume_generation(self.user), "signup")
+        self.assertEqual(CreditManager.consume_generation(self.user), "credit")
+
+        self.profile.refresh_from_db()
+        self.usage.refresh_from_db()
+        self.assertEqual(self.profile.credits, 1)
+        self.assertTrue(self.usage.signup_free_used)
+        self.assertEqual(self.usage.total_generations, 2)
+
+    def test_signup_generation_refund_is_idempotent(self):
+        from .services import CreditManager
+
+        self.usage.signup_free_used = True
+        self.usage.total_generations = 1
+        self.usage.save(update_fields=["signup_free_used", "total_generations"])
+
+        self.assertTrue(CreditManager.refund_signup_generation(self.user))
+        self.assertFalse(CreditManager.refund_signup_generation(self.user))
+
+        self.usage.refresh_from_db()
+        self.assertFalse(self.usage.signup_free_used)
+        self.assertEqual(self.usage.total_generations, 0)
+
+    def test_add_credits_rejects_invalid_amounts(self):
+        from .services import CreditManager
+
+        for amount in (0, -1, True, 1.5, "2"):
+            with self.subTest(amount=amount):
+                with self.assertRaises(ValueError):
+                    CreditManager.add_credits(self.user, amount)
+
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.credits, 0)

@@ -5,7 +5,8 @@ from django.conf import settings
 from django.core.files.base import File, ContentFile
 from django.db import transaction
 
-from jobs.constants import JobType
+from jobs.constants import JobStatus, JobType
+from jobs.models import Job
 
 from selfmirror.ai import StyleEngine
 from selfmirror.StyleEvolution import StyleEvolution
@@ -58,6 +59,22 @@ def to_django_file(value, default_name="image.png"):
                     )
 
     return value
+
+
+def _require_running_job(job_id):
+    """Lock a job and reject result persistence after it becomes terminal.
+
+    Stale-job recovery uses the same row lock, preventing a late AI result
+    from being saved after the job has been failed and refunded. Call only
+    inside transaction.atomic().
+    """
+    locked_job = Job.objects.select_for_update().get(pk=job_id)
+    if locked_job.job_status != JobStatus.RUNNING:
+        raise RuntimeError(
+            "This generation job is no longer active. "
+            "The late result was discarded."
+        )
+    return locked_job
 
 
 class JobDispatcher:
@@ -152,48 +169,36 @@ class JobDispatcher:
                 "a generated image."
             )
 
-        generated_look = GeneratedLook.objects.create(
+        # Persist only while this job still owns the RUNNING state.
+        # Stale-job recovery takes the same lock before failing/refunding.
+        with transaction.atomic():
+            _require_running_job(job.pk)
 
-            consultation=consultation,
+            existing_look = (
+                GeneratedLook.objects
+                .filter(consultation=consultation)
+                .order_by("-created_at")
+                .first()
+            )
+            if existing_look is not None:
+                return existing_look
 
-            selected_top=styling_result.get("selected_top"),
-
-            selected_bottom=styling_result.get("selected_bottom"),
-
-            selected_dress=styling_result.get("selected_dress"),
-
-            selected_shoe=styling_result.get("selected_shoe"),
-
-            selected_scarf=styling_result.get("selected_scarf"),
-
-            title=styling_result.get(
-                "title",
-                "Generated Look"
-            ),
-
-            score=styling_result.get("confidence", 0),
-
-            styling_rationale=styling_result.get("styling_rationale"),
-
-            makeup_recommendation=styling_result.get(
-                "makeup_recommendation"
-            ),
-
-            hair_recommendation=styling_result.get(
-                "hair_recommendation"
-            ),
-
-            accessory_recommendation=styling_result.get(
-                "accessory_recommendation"
-            ),
-
-            render_prompt=styling_result.get("render_prompt"),
-
-            generated_image=to_django_file(
-                generated_image,
-                "look.png"
-            ),
-        )
+            generated_look = GeneratedLook.objects.create(
+                consultation=consultation,
+                selected_top=styling_result.get("selected_top"),
+                selected_bottom=styling_result.get("selected_bottom"),
+                selected_dress=styling_result.get("selected_dress"),
+                selected_shoe=styling_result.get("selected_shoe"),
+                selected_scarf=styling_result.get("selected_scarf"),
+                title=styling_result.get("title", "Generated Look"),
+                score=styling_result.get("confidence", 0),
+                styling_rationale=styling_result.get("styling_rationale"),
+                makeup_recommendation=styling_result.get("makeup_recommendation"),
+                hair_recommendation=styling_result.get("hair_recommendation"),
+                accessory_recommendation=styling_result.get("accessory_recommendation"),
+                render_prompt=styling_result.get("render_prompt"),
+                generated_image=to_django_file(generated_image, "look.png"),
+            )
 
         logger.info(
             "Style generation completed. Generated look ID: %s",
@@ -247,36 +252,24 @@ class JobDispatcher:
                 "Style evolution did not return a generated image."
             )
 
-        evolved = EvolvedLook(
+        with transaction.atomic():
+            _require_running_job(job.pk)
 
-            generated_look=generated_look,
-
-            style_preference=result.get(
-                "style_preference",
-                style_preference
-            ),
-
-            selected_extras=extras,
-
-            added_items=result.get("added_items", []),
-
-            reasoning=result.get("reasoning", ""),
-
-            makeup_recommendation=result.get("makeup", ""),
-
-            hair_recommendation=result.get("hair", ""),
-
-            accessory_recommendation=result.get("accessories", ""),
-
-            render_prompt=result.get("render_prompt", ""),
-        )
-
-        evolved.evolved_image = to_django_file(
-            result.get("generated_image"),
-            "evolved.png"
-        )
-
-        evolved.save()
+            evolved = EvolvedLook(
+                generated_look=generated_look,
+                style_preference=result.get("style_preference", style_preference),
+                selected_extras=extras,
+                added_items=result.get("added_items", []),
+                reasoning=result.get("reasoning", ""),
+                makeup_recommendation=result.get("makeup", ""),
+                hair_recommendation=result.get("hair", ""),
+                accessory_recommendation=result.get("accessories", ""),
+                render_prompt=result.get("render_prompt", ""),
+            )
+            evolved.evolved_image = to_django_file(
+                result.get("generated_image"), "evolved.png"
+            )
+            evolved.save()
 
         logger.info(
             "Style evolution completed. Evolved look ID: %s",
@@ -402,49 +395,49 @@ class JobDispatcher:
             # Save the result and advance the counter together.
             # If the database save fails, the counter is not advanced.
             with transaction.atomic():
-
+                # Match request-side lock order: piece, then job. Stale
+                # recovery locks only the job row and never waits on piece.
                 locked_piece = (
                     PieceStyling.objects
                     .select_for_update()
                     .get(pk=piece.pk)
                 )
+                _require_running_job(job.pk)
+
+                # Never create a duplicate result if another execution
+                # completed this look while this worker waited for the lock.
+                if PieceStylingResult.objects.filter(
+                    piece_styling=locked_piece, order=look_number
+                ).exists():
+                    return {
+                        "piece_styling_id": locked_piece.id,
+                        "status": "completed",
+                        "look_number": look_number,
+                        "message": "This look was already generated.",
+                    }
 
                 if locked_piece.next_look_number != look_number:
-
                     raise RuntimeError(
                         "Another Style My Piece job changed the "
                         "next look number. This result was not saved."
                     )
 
                 PieceStylingResult.objects.create(
-
                     piece_styling=locked_piece,
-
                     title=result["title"],
-
                     description=result["description"],
-
-                    render_prompt=result.get(
-                        "render_prompt",
-                        ""
-                    ),
-
+                    render_prompt=result.get("render_prompt", ""),
                     generated_image=to_django_file(
                         result["generated_image"],
                         f"piece_look_{look_number}.png"
                     ),
-
                     order=look_number,
                 )
 
                 locked_piece.next_look_number = look_number + 1
                 locked_piece.status = "completed"
-
                 locked_piece.save(
-                    update_fields=[
-                        "next_look_number",
-                        "status",
-                    ]
+                    update_fields=["next_look_number", "status"]
                 )
 
             logger.info(
@@ -470,11 +463,21 @@ class JobDispatcher:
             }
 
         except Exception:
-
-            piece.status = "failed"
-
-            piece.save(
-                update_fields=["status"]
-            )
-
+            # Do not overwrite the state of a job already failed by recovery.
+            try:
+                with transaction.atomic():
+                    locked_piece = (
+                        PieceStyling.objects
+                        .select_for_update()
+                        .get(pk=piece.pk)
+                    )
+                    locked_job = Job.objects.select_for_update().get(pk=job.pk)
+                    if locked_job.job_status == JobStatus.RUNNING:
+                        locked_piece.status = "failed"
+                        locked_piece.save(update_fields=["status"])
+            except Exception:
+                logger.exception(
+                    "Could not update PieceStyling failure status for job %s",
+                    job.pk,
+                )
             raise

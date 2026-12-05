@@ -1,5 +1,6 @@
 from django.urls import path
 from . import views
+from media_manager.private_media import private_media_by_name
 
 from django.contrib.staticfiles import finders
 from django.http import HttpResponse, Http404
@@ -8,6 +9,7 @@ from django.http import HttpResponse, Http404
 
 
 urlpatterns = [
+    path("private-media/<str:encoded_name>/", private_media_by_name, name="private_media_by_name"),
     
    
 

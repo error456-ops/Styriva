@@ -50,16 +50,27 @@ def local_path(source):
     if source is None:
         return None
 
-    # Django FieldFile
+    # Django FieldFile: read through the configured storage backend. For
+    # authenticated Cloudinary assets this uses a server-side signed request;
+    # it never asks the browser-facing .url property for a public CDN URL.
     if hasattr(source, "storage") and hasattr(source, "name"):
-
         if not source.name:
             return None
 
-        try:
-            return _download(source.url)
-        except ValueError:
-            return str(source.name)
+        cache_key = hashlib.sha256(
+            f"{source.storage.__class__.__name__}:{source.name}".encode("utf-8")
+        ).hexdigest()
+        cached_path = os.path.join(CACHE_DIR, cache_key + ".img")
+        os.makedirs(CACHE_DIR, exist_ok=True)
+
+        if os.path.isfile(cached_path):
+            return cached_path
+
+        with source.open("rb") as stored_file:
+            with open(cached_path, "wb") as destination:
+                for chunk in iter(lambda: stored_file.read(1024 * 1024), b""):
+                    destination.write(chunk)
+        return cached_path
 
     value = str(source)
 
@@ -74,8 +85,21 @@ def local_path(source):
     if os.path.isfile(media_candidate):
         return media_candidate
 
-    # Storage name that lives on Cloudinary
+    # A storage name must be read server-side through the storage backend.
+    # Never fetch default_storage.url() here: that URL is a browser-facing
+    # owner-authorized route and has no worker session cookie.
     try:
-        return _download(default_storage.url(value))
+        cache_key = hashlib.sha256(
+            f"{default_storage.__class__.__name__}:{value}".encode("utf-8")
+        ).hexdigest()
+        cached_path = os.path.join(CACHE_DIR, cache_key + ".img")
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        if os.path.isfile(cached_path):
+            return cached_path
+        with default_storage.open(value, "rb") as stored_file:
+            with open(cached_path, "wb") as destination:
+                for chunk in iter(lambda: stored_file.read(1024 * 1024), b""):
+                    destination.write(chunk)
+        return cached_path
     except Exception:
         return value

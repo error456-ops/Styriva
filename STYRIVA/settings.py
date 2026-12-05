@@ -218,7 +218,43 @@ LOGGING = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Production security settings
+# ---------------------------------------------------------------------------
+# Railway terminates HTTPS at its proxy. Django must trust the forwarded
+# protocol header so SSL redirects and secure-cookie checks work correctly.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# Enforce HTTPS in production. Override only when deliberately testing a
+# non-HTTPS environment by setting SECURE_SSL_REDIRECT=False.
+SECURE_SSL_REDIRECT = env.bool("SECURE_SSL_REDIRECT", default=not DEBUG)
+
+# Browser cookies must only travel over HTTPS in production.
+SESSION_COOKIE_SECURE = env.bool("SESSION_COOKIE_SECURE", default=not DEBUG)
+CSRF_COOKIE_SECURE = env.bool("CSRF_COOKIE_SECURE", default=not DEBUG)
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SAMESITE = "Lax"
+
+# Start with a short HSTS period. After confirming every production domain
+# and subdomain works correctly over HTTPS, increase this to 31536000.
+# Do not enable includeSubDomains or preload until every subdomain is HTTPS.
+SECURE_HSTS_SECONDS = env.int(
+    "SECURE_HSTS_SECONDS",
+    default=300 if not DEBUG else 0,
+)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = env.bool(
+    "SECURE_HSTS_INCLUDE_SUBDOMAINS",
+    default=False,
+)
+SECURE_HSTS_PRELOAD = env.bool("SECURE_HSTS_PRELOAD", default=False)
+
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = env.str(
+    "SECURE_REFERRER_POLICY",
+    default="strict-origin-when-cross-origin",
+)
+X_FRAME_OPTIONS = "DENY"
 
 RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "")
 
