@@ -24,13 +24,7 @@ DEBUG = env.bool("DEBUG", default=False)
 
 
 
-'''SECRET_KEY = 'django-insecure-60!0zx)t%+*i0r8_j8t(o#aepf!co+l(cgch1ammcza0ul432^'''
-
 # SECURITY WARNING: don't run with debug turned on in production!
-'''DEBUG = True'''
-env = environ.Env()
-environ.Env.read_env(os.path.join(BASE_DIR, '.env'))
-'''ALLOWED_HOSTS = []'''
 
 ALLOWED_HOSTS = env.list(
     "ALLOWED_HOSTS",
@@ -50,10 +44,6 @@ CSRF_TRUSTED_ORIGINS = env.list(
     ],
 )
 
-'''CSRF_TRUSTED_ORIGINS = env.list(
-    "CSRF_TRUSTED_ORIGINS",
-    default=[],
-)'''
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
@@ -66,9 +56,12 @@ CLOUDINARY_STORAGE = {
 }
 
 
+# All user images must pass through the custom authenticated storage. It stores
+# new Cloudinary assets as authenticated and returns Django URLs that enforce
+# owner/session authorization before serving an image.
 STORAGES = {
     "default": {
-        "BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage",
+        "BACKEND": "media_manager.cloudinary_storage.AuthenticatedMediaCloudinaryStorage",
     },
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
@@ -97,13 +90,13 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-    'whitenoise.middleware.WhiteNoiseMiddleware',
 ]
 
 ROOT_URLCONF = 'STYRIVA.urls'
@@ -137,22 +130,35 @@ RAZORPAY_KEY_SECRET = env('RAZORPAY_KEY_SECRET')
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
-'''DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': 'Styriva',
-        'USER': 'postgres',
-        'PASSWORD': '12345',
-        'HOST': 'localhost',
-        'PORT': '5432',
-    }
-}'''
 # Database
 DATABASES = {
     "default": env.db("DATABASE_URL"),
 }
 
-DATABASES["default"]["CONN_MAX_AGE"] = 600
+DATABASES["default"]["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE", default=60)
+
+# A database cache is shared by every Gunicorn process and Railway replica.
+# railway_start.sh creates this table after migrations on each deployment.
+CACHE_TABLE = env.str("CACHE_TABLE", default="styriva_rate_limit_cache")
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": CACHE_TABLE,
+        "TIMEOUT": 300,
+        "OPTIONS": {"MAX_ENTRIES": 100000},
+    }
+}
+
+# Enforce upload limits while multipart bodies stream in, before Django's
+# memory/temp-file handlers write the upload to disk or storage.
+FILE_UPLOAD_HANDLERS = [
+    "media_manager.upload_handlers.STYRIVAUploadLimitHandler",
+    "django.core.files.uploadhandler.MemoryFileUploadHandler",
+    "django.core.files.uploadhandler.TemporaryFileUploadHandler",
+]
+DATA_UPLOAD_MAX_MEMORY_SIZE = 2 * 1024 * 1024
+DATA_UPLOAD_MAX_NUMBER_FIELDS = 1000
+DATA_UPLOAD_MAX_NUMBER_FILES = 32
 # Password validation
 # https://docs.djangoproject.com/en/5.2/ref/settings/#auth-password-validators
 
@@ -224,6 +230,7 @@ LOGGING = {
 # Railway terminates HTTPS at its proxy. Django must trust the forwarded
 # protocol header so SSL redirects and secure-cookie checks work correctly.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+TRUST_X_FORWARDED_FOR = env.bool("TRUST_X_FORWARDED_FOR", default=False)
 
 # Enforce HTTPS in production. Override only when deliberately testing a
 # non-HTTPS environment by setting SECURE_SSL_REDIRECT=False.
