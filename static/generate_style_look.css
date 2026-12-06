@@ -2990,3 +2990,140 @@ STYRIVA PREMIUM MODAL
     text-decoration: none; transition: .25s;
 }
 .dropdown-logout-button:hover { background: rgba(0,0,0,.04); }
+
+
+/* =========================================================
+   PREMIUM MODAL — MOBILE VIEWPORT / SMALL SCREEN FIX
+   Keeps the complete card reachable, including Upgrade button.
+   ========================================================= */
+.premium-modal {
+    box-sizing: border-box;
+    padding: 12px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+}
+
+.premium-card {
+    box-sizing: border-box;
+    width: min(560px, 100%);
+    max-width: 100%;
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    margin: auto;
+}
+
+.premium-card *,
+.premium-card *::before,
+.premium-card *::after {
+    box-sizing: border-box;
+}
+
+@media (max-width: 600px) {
+    .premium-modal {
+        align-items: flex-start;
+        padding: 10px;
+    }
+
+    .premium-card {
+        width: 100%;
+        max-width: 440px;
+        max-height: calc(100vh - 20px);
+        max-height: calc(100dvh - 20px);
+        padding: 28px 20px 22px;
+        border-radius: 22px;
+    }
+
+    .premium-logo {
+        width: 62px;
+        height: 62px;
+        margin-bottom: 14px;
+    }
+
+    .premium-tag {
+        margin-bottom: 14px;
+        padding: 7px 13px;
+        font-size: 10px;
+        letter-spacing: .12em;
+    }
+
+    .premium-card h2 {
+        font-size: clamp(23px, 6vw, 29px);
+        line-height: 1.2;
+        margin: 0 28px 12px;
+    }
+
+    .premium-description {
+        font-size: 14px;
+        line-height: 1.55;
+        margin-bottom: 18px;
+    }
+
+    .premium-divider {
+        margin-bottom: 18px;
+    }
+
+    .premium-benefits {
+        gap: 13px;
+        margin-bottom: 22px;
+    }
+
+    .premium-item {
+        gap: 11px;
+    }
+
+    .premium-item strong {
+        font-size: 14px;
+    }
+
+    .premium-item small {
+        display: block;
+        font-size: 12px;
+        line-height: 1.4;
+    }
+
+    .premium-upgrade {
+        position: relative;
+        width: 100%;
+        min-height: 50px;
+        padding: 14px 12px;
+        font-size: 14px;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        transform: none;
+    }
+
+    .premium-later {
+        min-height: 44px;
+        margin-top: 8px;
+        padding: 10px;
+    }
+
+    .premium-footer {
+        margin-top: 12px;
+        font-size: 10px;
+    }
+
+    .premium-close {
+        top: 12px;
+        right: 12px;
+        width: 36px;
+        height: 36px;
+        z-index: 3;
+    }
+}
+
+@media (max-height: 700px) {
+    .premium-modal {
+        align-items: flex-start;
+    }
+
+    .premium-card {
+        max-height: calc(100vh - 20px);
+        max-height: calc(100dvh - 20px);
+    }
+}
