@@ -4,6 +4,7 @@ import logging
 import re
 import time
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -1140,6 +1141,51 @@ def _settle_razorpay_payment(
     return True, "Payment processed successfully."
 
 
+
+def _fetch_settleable_payment(client, payment_id, expected_amount=None, attempts=3):
+    """
+    Fetch a Razorpay payment and make sure it is captured.
+
+    Right after checkout a payment is often still "authorized". If the
+    account is not on auto-capture, or capture is just slow, waiting for
+    it is what makes credits appear only after a manual refresh. So an
+    authorized payment is captured explicitly (for the exact order
+    amount), then re-fetched.
+    """
+    payment = client.payment.fetch(payment_id)
+
+    for attempt in range(attempts):
+        status = payment.get("status")
+
+        if status == "captured":
+            return payment
+
+        if status == "authorized":
+            try:
+                amount = int(expected_amount or payment.get("amount"))
+                client.payment.capture(
+                    payment_id,
+                    amount,
+                    {"currency": payment.get("currency") or "INR"},
+                )
+            except Exception:
+                # Already captured by auto-capture, or a transient error.
+                # Re-fetching below tells us which.
+                logger.info(
+                    "Capture call for payment %s did not succeed; re-fetching.",
+                    payment_id,
+                )
+        elif status in ("failed", "refunded"):
+            return payment
+
+        if attempt < attempts - 1:
+            time.sleep(1)
+
+        payment = client.payment.fetch(payment_id)
+
+    return payment
+
+
 def sync_one_pending_payment(payment):
     """Reconcile one pending order, throttled to avoid repeated gateway calls."""
     if payment.status != "created":
@@ -1149,13 +1195,14 @@ def sync_one_pending_payment(payment):
         payment.razorpay_order_id.encode("utf-8")
     ).hexdigest()
     try:
-        # Browser status polling can run every two seconds. Ask Razorpay at
-        # most once per order per 15 seconds; webhooks remain the fast path.
-        if not cache.add(cache_key, "1", timeout=15):
+        # The pricing page polls every two seconds after checkout. Ask
+        # Razorpay at most once per order every 3 seconds.
+        if not cache.add(cache_key, "1", timeout=3):
             return
     except Exception:
+        # Fail open: if the throttle cache is down we still must reconcile,
+        # otherwise a paid order would never be credited.
         logger.exception("Payment sync throttle cache is unavailable.")
-        return
 
     try:
         client = razorpay_client()
@@ -1163,11 +1210,21 @@ def sync_one_pending_payment(payment):
 
         for item in result.get("items", []):
             if (
-                item.get("status") != "captured"
-                or item.get("order_id") != payment.razorpay_order_id
+                item.get("order_id") != payment.razorpay_order_id
                 or item.get("currency") != "INR"
                 or item.get("amount") != payment.amount
             ):
+                continue
+
+            if item.get("status") == "authorized":
+                item = _fetch_settleable_payment(
+                    client,
+                    item.get("id"),
+                    expected_amount=payment.amount,
+                    attempts=2,
+                )
+
+            if item.get("status") != "captured":
                 continue
 
             success, message = _settle_razorpay_payment(
@@ -1191,10 +1248,13 @@ def sync_one_pending_payment(payment):
 
 def sync_pending_payments(user):
     """Recover captured payments for a user's recent pending orders."""
+    # Only recent orders: abandoned checkouts must not slow every
+    # pricing page load with a gateway call each.
     pending = Payment.objects.filter(
         user=user,
         status="created",
-    ).order_by("-pk")[:5]
+        created_at__gte=timezone.now() - timedelta(hours=24),
+    ).order_by("-pk")[:3]
 
     for payment in pending:
         sync_one_pending_payment(payment)
@@ -1217,6 +1277,8 @@ def premium_pricing(request):
             if payment and payment.status == "paid":
                 payment_state = "success"
             elif payment and payment.status == "failed":
+                payment_state = "failed"
+            elif payment and request.GET.get("payment") == "failed":
                 payment_state = "failed"
             elif payment:
                 payment_state = "pending"
@@ -1381,14 +1443,11 @@ def verify_razorpay_payment(request):
             "razorpay_signature": signature,
         })
 
-        razorpay_payment = client.payment.fetch(payment_id)
-
-        for _ in range(4):
-            if razorpay_payment.get("status") == "captured":
-                break
-
-            time.sleep(1.5)
-            razorpay_payment = client.payment.fetch(payment_id)
+        razorpay_payment = _fetch_settleable_payment(
+            client,
+            payment_id,
+            expected_amount=payment_record.amount,
+        )
 
         if razorpay_payment.get("id") != payment_id:
             return JsonResponse(
@@ -1465,6 +1524,13 @@ def razorpay_callback(request):
             params["order_id"] = order_id
         return redirect(f"{reverse('premium')}?{urlencode(params)}")
 
+    if request.POST.get("error[code]") or request.POST.get("error[description]"):
+        # Customer cancelled or the bank declined. Nothing is changed in the
+        # database: if money is somehow captured later, the webhook/sync
+        # path still settles the order.
+        logger.info("Razorpay checkout reported a failure for order %s.", order_id)
+        return return_to_premium("failed")
+
     if not all([order_id, payment_id, signature]):
         logger.warning("Razorpay callback returned incomplete payment data.")
         return return_to_premium("verification")
@@ -1477,12 +1543,17 @@ def razorpay_callback(request):
             "razorpay_signature": signature,
         })
 
-        razorpay_payment = client.payment.fetch(payment_id)
-        for _ in range(4):
-            if razorpay_payment.get("status") == "captured":
-                break
-            time.sleep(1.5)
-            razorpay_payment = client.payment.fetch(payment_id)
+        expected_amount = (
+            Payment.objects
+            .filter(razorpay_order_id=order_id)
+            .values_list("amount", flat=True)
+            .first()
+        )
+        razorpay_payment = _fetch_settleable_payment(
+            client,
+            payment_id,
+            expected_amount=expected_amount,
+        )
 
         if razorpay_payment.get("id") != payment_id:
             logger.warning(
@@ -1601,6 +1672,10 @@ def razorpay_webhook(request):
                 order_id,
                 message,
             )
+            if message == "Payment order not found.":
+                # Not one of our orders (or not saved yet). Retrying forever
+                # would only get the webhook disabled by Razorpay.
+                return HttpResponse(status=200)
             return HttpResponse(status=500)
 
         logger.info(

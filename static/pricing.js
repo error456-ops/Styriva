@@ -283,6 +283,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
     watchPendingPayment();
 
+    // If the browser restores this page from its back/forward cache after
+    // checkout, the script does not run again and the balance looks stale.
+    window.addEventListener("pageshow", function (event) {
+        if (event.persisted) window.location.reload();
+    });
+
     /* ==========================================
             RAZORPAY PAYMENT
     ========================================== */
