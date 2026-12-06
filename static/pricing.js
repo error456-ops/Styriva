@@ -132,7 +132,11 @@ document.addEventListener("DOMContentLoaded", () => {
         const creditElement = getCreditElement();
         if (!creditElement) return;
         const pageState = document.body.dataset.paymentState || "";
-        if (pageState === "success" || pageState === "failed") {
+        // A successful callback means the server settled the order, but the
+        // navbar balance can still be stale in the rendered page. Verify this
+        // exact order once through payment-status and refresh the visible
+        // wallet count without requiring the customer to reload manually.
+        if (pageState === "failed") {
             clearPending();
             return;
         }
