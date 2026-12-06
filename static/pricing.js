@@ -113,61 +113,109 @@ document.addEventListener("DOMContentLoaded", () => {
     async function watchPendingPayment() {
 
         let pending = null;
-
         try {
             pending = JSON.parse(sessionStorage.getItem(PENDING_KEY));
         } catch (e) {}
 
-        if (!pending) return;
+        const orderFromPage = document.body.dataset.paymentOrderId || "";
+        const orderId = orderFromPage || (pending && pending.order_id) || "";
+        if (!orderId) return;
 
-        // Ignore very old flags (older than 10 minutes)
-        if (Date.now() - pending.time > 10 * 60 * 1000) {
+        const startedAt = pending && pending.order_id === orderId && pending.time
+            ? pending.time
+            : Date.now();
+        if (Date.now() - startedAt > 10 * 60 * 1000) {
             clearPending();
             return;
         }
 
-        const el = getCreditElement();
-        if (!el) return;
+        const creditElement = getCreditElement();
+        if (!creditElement) return;
+        const pageState = document.body.dataset.paymentState || "";
+        if (pageState === "success" || pageState === "failed") {
+            clearPending();
+            return;
+        }
+        const banner = document.querySelector("[data-payment-result]");
+        const title = document.getElementById("payment-result-title");
+        const message = document.getElementById("payment-result-text");
 
-        el.textContent = "Updating credits...";
-
-        for (let i = 0; i < 25; i++) {   // about 50 seconds max
-
-            try {
-                const response = await fetch("/payment-status/", {
+        async function checkPayment() {
+            const response = await fetch(
+                "/payment-status/?order_id=" + encodeURIComponent(orderId),
+                {
                     credentials: "same-origin",
-                    cache: "no-store"
-                });
-
-                if (response.ok) {
-                    const data = await response.json();
-
-                    if (data.credits > pending.credits) {
-                        setCredits(data.credits);
-                        clearPending();
-                        return;
-                    }
+                    cache: "no-store",
+                    headers: { "Accept": "application/json" }
                 }
-            } catch (e) {
-                console.error("Credit check failed:", e);
+            );
+
+            if (!response.ok) return false;
+
+            const data = await response.json();
+
+            if (data.paid) {
+                if (creditElement) {
+                    creditElement.textContent = data.credits + " Credits";
+                }
+                if (banner) {
+                    banner.style.borderColor = "#2e8b57";
+                    banner.style.background = "#eaf8ef";
+                    banner.style.color = "#14532d";
+                }
+                if (title) title.textContent = "Payment successful!";
+                if (message) {
+                    message.textContent =
+                        "Your credits have been added to your shared STYRIVA wallet. You can use them in either styling pipeline.";
+                }
+                clearPending();
+                return true;
             }
 
+            if (data.status === "missing_order") {
+                clearPending();
+                if (title) title.textContent = "Payment reference unavailable.";
+                if (message) {
+                    message.textContent =
+                        "We could not identify a payment order for this check. Your wallet has not been changed by this status request. Refresh the pricing page before checking again.";
+                }
+                return true;
+            }
+
+            if (data.status === "failed" || data.status === "not_found") {
+                if (title) title.textContent = "Payment not confirmed.";
+                if (message) {
+                    message.textContent =
+                        "No credit has been added for this order. If money was deducted, contact STYRIVA support before trying again.";
+                }
+                clearPending();
+                return true;
+            }
+
+            if (creditElement && data.credits !== undefined) {
+                creditElement.textContent = data.credits + " Credits";
+            }
+            return false;
+        }
+
+        // The server-rendered result banner remains useful even if JS is
+        // unavailable. Poll only while this exact order is still pending.
+        for (let i = 0; i < 30; i++) {
+            try {
+                if (await checkPayment()) return;
+            } catch (e) {
+                console.error("Payment status check failed:", e);
+            }
             await new Promise(resolve => setTimeout(resolve, 2000));
         }
 
-        // Gave up waiting: show the latest number we know and stop
-        try {
-            const response = await fetch("/payment-status/", {
-                credentials: "same-origin",
-                cache: "no-store"
-            });
-            if (response.ok) {
-                const data = await response.json();
-                setCredits(data.credits);
-            }
-        } catch (e) {}
-
-        clearPending();
+        if (title && document.body.dataset.paymentState === "pending") {
+            title.textContent = "Payment is still being verified.";
+        }
+        if (message && document.body.dataset.paymentState === "pending") {
+            message.textContent =
+                "Please do not pay again yet. Refresh this page in a moment to check the latest status.";
+        }
     }
 
     watchPendingPayment();
@@ -304,6 +352,7 @@ document.addEventListener("DOMContentLoaded", () => {
             try {
                 sessionStorage.setItem(PENDING_KEY, JSON.stringify({
                     credits: readCurrentCredits(),
+                    order_id: data.order_id,
                     time: Date.now()
                 }));
             } catch (e) {}

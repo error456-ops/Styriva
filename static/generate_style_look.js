@@ -334,15 +334,28 @@ document.addEventListener("DOMContentLoaded", () => {
 
             setBusy(true, "Uploading your photos…");
 
+            // Send the CSRF token both as the multipart form field and as
+            // Django's conventional header. This is more reliable across
+            // mobile browsers and proxies while preserving the form payload.
+            const csrfToken = body.get("csrfmiddlewaretoken");
             return fetch(form.action, {
                 method: "POST",
+                credentials: "same-origin",
+                headers: csrfToken ? { "X-CSRFToken": csrfToken } : {},
                 body: body,
             });
 
         })
         .then(async (response) => {
 
-            const data = await response.json();
+            // CSRF middleware may return an HTML 403 page. Do not let JSON
+            // parsing hide the real HTTP status from the user.
+            let data = {};
+            try {
+                data = await response.json();
+            } catch (parseError) {
+                console.error("Generation endpoint returned a non-JSON response:", response.status);
+            }
 
             // Unlock the button again unless we are leaving the page
             if (!data.success) {
@@ -368,7 +381,19 @@ document.addEventListener("DOMContentLoaded", () => {
                 return;
             }
 
-            // Unexpected server response
+            // Unexpected server response. Explain the two common access
+            // failures separately instead of leaving users with a generic error.
+            if (response.status === 403) {
+                alert(
+                    data.message ||
+                    "Your session could not be verified. Refresh the page, sign in again, and retry."
+                );
+                return;
+            }
+            if (response.status === 429) {
+                alert(data.message || "Too many requests. Please wait a minute and try again.");
+                return;
+            }
             alert(
                 data.message ||
                 "Sorry, we couldn't create your look. Please try again."

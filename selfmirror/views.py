@@ -238,6 +238,11 @@ def generate_style_look(request):
     # STEP 1: Abuse protection
     # ------------------------------------------------------
     if is_rate_limited(request):
+        logger.warning(
+            "Generation request rejected by abuse protection (path=%s, authenticated=%s).",
+            request.path,
+            bool(request.user.is_authenticated),
+        )
         return rate_limited_response()
 
     # ------------------------------------------------------
@@ -246,6 +251,7 @@ def generate_style_look(request):
     if not request.user.is_authenticated:
 
         if request.session.get("free_generation_used", False):
+            logger.info("Guest generation blocked: complimentary generation already used.")
             return JsonResponse(
                 {
                     "success": False,
@@ -268,6 +274,10 @@ def generate_style_look(request):
     else:
 
         if not CreditManager.can_generate(request.user):
+            logger.info(
+                "Authenticated generation blocked by credit check (user_id=%s).",
+                request.user.pk,
+            )
             return JsonResponse(
                 {
                     "success": False,
@@ -1230,10 +1240,17 @@ def payment_status(request):
     """Return the status and wallet balance for this user's exact order."""
     order_id = request.GET.get("order_id", "").strip()
     if not order_id:
-        return JsonResponse(
-            {"paid": False, "status": "missing_order"},
-            status=400,
+        logger.warning(
+            "Payment status requested without order_id (user_id=%s, referer_present=%s).",
+            request.user.pk,
+            bool(request.META.get("HTTP_REFERER")),
         )
+        response = JsonResponse(
+            {"paid": False, "status": "missing_order"},
+            status=200,
+        )
+        response["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return response
 
     payment = Payment.objects.filter(
         user=request.user,
