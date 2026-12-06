@@ -99,6 +99,21 @@ document.addEventListener("DOMContentLoaded", () => {
         try {
             sessionStorage.removeItem(PENDING_KEY);
         } catch (e) {}
+        try {
+            localStorage.removeItem(PENDING_KEY);
+        } catch (e) {}
+    }
+
+    function readPending() {
+        // localStorage survives a payment app opening a new tab/window;
+        // sessionStorage does not.
+        for (const store of [sessionStorage, localStorage]) {
+            try {
+                const value = JSON.parse(store.getItem(PENDING_KEY));
+                if (value && value.order_id) return value;
+            } catch (e) {}
+        }
+        return null;
     }
 
     /* ==========================================
@@ -112,10 +127,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     async function watchPendingPayment() {
 
-        let pending = null;
-        try {
-            pending = JSON.parse(sessionStorage.getItem(PENDING_KEY));
-        } catch (e) {}
+        const pending = readPending();
 
         const orderFromPage = document.body.dataset.paymentOrderId || "";
         const orderId = orderFromPage || (pending && pending.order_id) || "";
@@ -418,13 +430,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
             // Remember how many credits we have right now, so after
             // the redirect we know when the new credits have arrived.
-            try {
-                sessionStorage.setItem(PENDING_KEY, JSON.stringify({
-                    credits: readCurrentCredits(),
-                    order_id: data.order_id,
-                    time: Date.now()
-                }));
-            } catch (e) {}
+            const pendingValue = JSON.stringify({
+                credits: readCurrentCredits(),
+                order_id: data.order_id,
+                time: Date.now()
+            });
+            try { sessionStorage.setItem(PENDING_KEY, pendingValue); } catch (e) {}
+            try { localStorage.setItem(PENDING_KEY, pendingValue); } catch (e) {}
 
             razorpay.open();
 

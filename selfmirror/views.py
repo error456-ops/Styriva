@@ -1187,9 +1187,13 @@ def _fetch_settleable_payment(client, payment_id, expected_amount=None, attempts
 
 
 def sync_one_pending_payment(payment):
-    """Reconcile one pending order, throttled to avoid repeated gateway calls."""
+    """
+    Reconcile one pending order, throttled to avoid repeated gateway calls.
+
+    Returns True only if this call credited the order.
+    """
     if payment.status != "created":
-        return
+        return False
 
     cache_key = "styriva:payment-sync:" + hashlib.sha256(
         payment.razorpay_order_id.encode("utf-8")
@@ -1198,7 +1202,7 @@ def sync_one_pending_payment(payment):
         # The pricing page polls every two seconds after checkout. Ask
         # Razorpay at most once per order every 3 seconds.
         if not cache.add(cache_key, "1", timeout=3):
-            return
+            return False
     except Exception:
         # Fail open: if the throttle cache is down we still must reconcile,
         # otherwise a paid order would never be credited.
@@ -1238,16 +1242,21 @@ def sync_one_pending_payment(payment):
                     payment.razorpay_order_id,
                     message,
                 )
-            break
+            return bool(success)
     except Exception:
         logger.exception(
             "Payment sync failed for order %s.",
             payment.razorpay_order_id,
         )
+    return False
 
 
 def sync_pending_payments(user):
-    """Recover captured payments for a user's recent pending orders."""
+    """
+    Recover captured payments for a user's recent pending orders.
+
+    Returns the order IDs that were credited by this call.
+    """
     # Only recent orders: abandoned checkouts must not slow every
     # pricing page load with a gateway call each.
     pending = Payment.objects.filter(
@@ -1256,8 +1265,11 @@ def sync_pending_payments(user):
         created_at__gte=timezone.now() - timedelta(hours=24),
     ).order_by("-pk")[:3]
 
+    settled = []
     for payment in pending:
-        sync_one_pending_payment(payment)
+        if sync_one_pending_payment(payment):
+            settled.append(payment.razorpay_order_id)
+    return settled
 
 
 @never_cache
@@ -1268,7 +1280,12 @@ def premium_pricing(request):
 
     if request.user.is_authenticated:
         # Reconcile captured orders before rendering the wallet balance.
-        sync_pending_payments(request.user)
+        settled_now = sync_pending_payments(request.user)
+        if not order_id and settled_now:
+            # Customer came back without the order in the URL (payment
+            # finished in another tab/app). Still show the success popup.
+            order_id = settled_now[0]
+            logger.info("Pricing page credited order %s without order_id in URL.", order_id)
         if order_id:
             payment = Payment.objects.filter(
                 user=request.user,
@@ -1517,6 +1534,13 @@ def razorpay_callback(request):
     order_id = request.POST.get("razorpay_order_id", "").strip()
     payment_id = request.POST.get("razorpay_payment_id", "").strip()
     signature = request.POST.get("razorpay_signature", "").strip()
+
+    logger.info(
+        "Razorpay callback hit (order_id=%s, has_payment_id=%s, has_signature=%s).",
+        order_id,
+        bool(payment_id),
+        bool(signature),
+    )
 
     def return_to_premium(state):
         params = {"payment": state}

@@ -278,3 +278,27 @@ class RazorpayCaptureAndSyncTests(TestCase):
                 HTTP_X_RAZORPAY_SIGNATURE="sig",
             )
         self.assertEqual(response.status_code, 200)
+
+
+    @override_settings(
+        STORAGES={
+            "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+            "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+        }
+    )
+    def test_popup_state_shown_even_without_order_id_in_url(self):
+        item = {
+            "id": "pay_noid_1",
+            "order_id": "order_cap_001",
+            "status": "captured",
+            "amount": 4900,
+            "currency": "INR",
+        }
+        client = self._client_with([], order_items=[item])
+        self.client.force_login(self.user)
+
+        with mock.patch.object(payment_views, "razorpay_client", return_value=client):
+            response = self.client.get(reverse("premium"))
+
+        self.assertEqual(response.context["payment_state"], "success")
+        self.assertEqual(response.context["payment_order_id"], "order_cap_001")
