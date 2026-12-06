@@ -7,18 +7,19 @@ so automated callers cannot rapidly exhaust AI, image, or worker resources.
 
 import hashlib
 import logging
+import re
 
 from django.conf import settings
 from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 
-# Per browser session: preserves the existing 5 requests / 60 seconds rule.
-SESSION_REQUEST_LIMIT = 5
-# Per authenticated account: prevents bypass by opening fresh sessions.
-USER_REQUEST_LIMIT = 8
-# Per client IP: limits anonymous/session-reset abuse across browsers.
-IP_REQUEST_LIMIT = 30
+# Per browser session and endpoint: permit normal multi-step styling.
+SESSION_REQUEST_LIMIT = 12
+# Per authenticated account and endpoint: session rotation cannot bypass it.
+USER_REQUEST_LIMIT = 20
+# Per client IP across all endpoints: retain a broad abuse-protection ceiling.
+IP_REQUEST_LIMIT = 60
 WINDOW_SECONDS = 60
 
 
@@ -38,9 +39,21 @@ def _client_ip(request):
     return request.META.get("REMOTE_ADDR", "").strip()
 
 
-def _cache_key(scope, identifier):
+def _normalized_endpoint(request):
+    """Normalize numeric resource IDs so each feature endpoint has one bucket."""
+    path = getattr(request, "path", "/") or "/"
+    return re.sub(r"/\d+(?=/|$)", "/<id>", path)
+
+
+def _cache_key(scope, identifier, endpoint=None):
     digest = hashlib.sha256(str(identifier).encode("utf-8")).hexdigest()
-    return f"styriva:abuse:v2:{scope}:{digest}"
+    if scope == "ip":
+        # Keep IP protection global, including across the two styling pipelines.
+        return f"styriva:abuse:v3:ip:{digest}"
+    endpoint_digest = hashlib.sha256(
+        _normalized_endpoint(endpoint).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"styriva:abuse:v3:{endpoint_digest}:{scope}:{digest}"
 
 
 def _increment_window(key):
@@ -82,7 +95,9 @@ def is_rate_limited(request):
 
         exceeded = False
         for scope, identifier, limit in counters:
-            count = _increment_window(_cache_key(scope, identifier))
+            count = _increment_window(
+                _cache_key(scope, identifier, request)
+            )
             if count > limit:
                 exceeded = True
 

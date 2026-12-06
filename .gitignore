@@ -8,3 +8,9 @@ venv/
 staticfiles/
 media/
 db.sqlite3
+
+# Local environment files and generated artifacts
+.env
+.env.*
+!.env.example
+*.log

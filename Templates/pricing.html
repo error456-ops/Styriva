@@ -22,7 +22,44 @@
     <meta name="theme-color" content="#4f46e5">
 
 </head>
-<body>
+<body
+    data-payment-order-id="{{ payment_order_id|default:''|escape }}"
+    data-payment-state="{{ payment_state|default:''|escape }}"
+>
+
+{% if payment_state %}
+<div class="container" style="padding-top:24px;">
+    <div
+        id="payment-result-banner"
+        role="{% if payment_state == 'failed' or payment_state == 'verification' %}alert{% else %}status{% endif %}"
+        data-payment-result
+        style="padding:16px 20px;border-radius:12px;margin-bottom:18px;
+        {% if payment_state == 'success' %}border:1px solid #2e8b57;background:#eaf8ef;color:#14532d;
+        {% elif payment_state == 'pending' %}border:1px solid #b7791f;background:#fff8e7;color:#744210;
+        {% elif payment_state == 'signin' %}border:1px solid #b7791f;background:#fff8e7;color:#744210;
+        {% else %}border:1px solid #b91c1c;background:#fef2f2;color:#7f1d1d;{% endif %}"
+    >
+        <strong id="payment-result-title">
+            {% if payment_state == 'success' %}Payment successful!
+            {% elif payment_state == 'pending' %}Payment confirmation is processing.
+            {% elif payment_state == 'signin' %}Sign in to confirm your payment.
+            {% else %}We couldn't confirm this payment yet.{% endif %}
+        </strong>
+        <span id="payment-result-text">
+            {% if payment_state == 'success' %}
+                Your credits have been added to your shared STYRIVA wallet. You can use them in either styling pipeline.
+            {% elif payment_state == 'pending' %}
+                Please wait while we verify the payment. Do not purchase again while this payment is being checked.
+            {% elif payment_state == 'signin' %}
+                Sign in to the STYRIVA account used for checkout to view your credit balance.
+                <a href="{% url 'login' %}?next={% url 'premium' %}%3Forder_id%3D{{ payment_order_id|urlencode }}">Sign in</a>
+            {% else %}
+                Check your payment status before trying again. If money was deducted, contact STYRIVA support with your payment reference.
+            {% endif %}
+        </span>
+    </div>
+</div>
+{% endif %}
 
 <div class="noise"></div>
 <div class="gradient-one"></div>
@@ -500,7 +537,19 @@
                 </button>
                 <div class="faq-answer">
                     <p>
-                        One AI Style Generation uses one credit. One Style Evolution also uses one credit.
+                        After a feature's complimentary allowance is used, each paid AI Style Generation or Style Evolution uses one credit.
+                    </p>
+                </div>
+            </div>
+
+            <div class="faq-item">
+                <button class="faq-question">
+                    <span>Can I use purchased credits in both styling pipelines?</span>
+                    <span class="faq-icon">+</span>
+                </button>
+                <div class="faq-answer">
+                    <p>
+                        Yes. Purchased credits stay in one shared STYRIVA wallet and can be used in either styling pipeline. Style My Piece has its own six-look complimentary allowance, separate from the first pipeline's signup generation.
                     </p>
                 </div>
             </div>
@@ -524,7 +573,7 @@
                 </button>
                 <div class="faq-answer">
                     <p>
-                        Razorpay Checkout will be available soon with support for cards, UPI and more.
+                        Payments are processed securely through Razorpay. Available payment methods are shown at checkout.
                     </p>
                 </div>
             </div>

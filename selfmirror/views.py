@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import re
@@ -8,12 +9,14 @@ from urllib.parse import urlencode
 import razorpay
 
 from django.conf import settings
+from django.core.cache import cache
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
@@ -81,6 +84,11 @@ FREE_PIECE_LOOKS = 6
 # Maximum looks generated per uploaded garment. Must match
 # PieceStylingEngine.NUMBER_OF_LOOKS.
 MAX_PIECE_LOOKS = 6
+
+
+def piece_generation_requires_credit(completed_or_reserved_looks):
+    """Return whether Style My Piece has exhausted its separate free allowance."""
+    return completed_or_reserved_looks >= FREE_PIECE_LOOKS
 
 # Free-text styling options (occasion, vibe, weather, ...) can end up
 # inside AI prompts, so they are tightly restricted.
@@ -176,10 +184,23 @@ def can_access_consultation(request, consultation):
 
 
 def get_consultation_for_request(request, consultation_id):
-    """Return the consultation or raise 404 (never reveal that it exists)."""
-    consultation = get_object_or_404(StyleConsultation, id=consultation_id)
+    """Return an owned consultation; log safe diagnostics for 404 investigations."""
+    consultation = StyleConsultation.objects.filter(
+        id=consultation_id
+    ).first()
+
+    if consultation is None:
+        logger.warning(
+            "Consultation result unavailable: consultation %s does not exist.",
+            consultation_id,
+        )
+        raise Http404("Consultation not found.")
 
     if not can_access_consultation(request, consultation):
+        logger.warning(
+            "Consultation result access denied: consultation %s is not owned by this session.",
+            consultation_id,
+        )
         raise Http404("Consultation not found.")
 
     return consultation
@@ -833,7 +854,7 @@ def generate_style_evolution(request):
                 "message": str(error),
                 "requires_upgrade": True,
             },
-            status=403,
+            status=402,
         )
 
     except Exception:
@@ -1108,83 +1129,129 @@ def _settle_razorpay_payment(
     return True, "Payment processed successfully."
 
 
-def sync_pending_payments(user):
-    """Recover captured payments if checkout verification was interrupted."""
+def sync_one_pending_payment(payment):
+    """Reconcile one pending order, throttled to avoid repeated gateway calls."""
+    if payment.status != "created":
+        return
+
+    cache_key = "styriva:payment-sync:" + hashlib.sha256(
+        payment.razorpay_order_id.encode("utf-8")
+    ).hexdigest()
+    try:
+        # Browser status polling can run every two seconds. Ask Razorpay at
+        # most once per order per 15 seconds; webhooks remain the fast path.
+        if not cache.add(cache_key, "1", timeout=15):
+            return
+    except Exception:
+        logger.exception("Payment sync throttle cache is unavailable.")
+        return
 
     try:
         client = razorpay_client()
-    except Exception:
-        logger.exception("Could not initialize Razorpay client.")
-        return
+        result = client.order.payments(payment.razorpay_order_id)
 
+        for item in result.get("items", []):
+            if (
+                item.get("status") != "captured"
+                or item.get("order_id") != payment.razorpay_order_id
+                or item.get("currency") != "INR"
+                or item.get("amount") != payment.amount
+            ):
+                continue
+
+            success, message = _settle_razorpay_payment(
+                order_id=payment.razorpay_order_id,
+                payment_entity=item,
+                user_id=payment.user_id,
+            )
+            if success:
+                logger.info(
+                    "Payment sync for order %s: %s",
+                    payment.razorpay_order_id,
+                    message,
+                )
+            break
+    except Exception:
+        logger.exception(
+            "Payment sync failed for order %s.",
+            payment.razorpay_order_id,
+        )
+
+
+def sync_pending_payments(user):
+    """Recover captured payments for a user's recent pending orders."""
     pending = Payment.objects.filter(
         user=user,
         status="created",
     ).order_by("-pk")[:5]
 
     for payment in pending:
-        try:
-            result = client.order.payments(
-                payment.razorpay_order_id
-            )
-
-            for item in result.get("items", []):
-                if (
-                    item.get("status") != "captured"
-                    or item.get("order_id") != payment.razorpay_order_id
-                    or item.get("currency") != "INR"
-                    or item.get("amount") != payment.amount
-                ):
-                    continue
-
-                success, message = _settle_razorpay_payment(
-                    order_id=payment.razorpay_order_id,
-                    payment_entity=item,
-                    user_id=user.id,
-                )
-
-                if success:
-                    logger.info(
-                        "Payment sync for order %s: %s",
-                        payment.razorpay_order_id,
-                        message,
-                    )
-
-                break
-
-        except Exception:
-            logger.exception(
-                "Payment sync failed for order %s.",
-                payment.razorpay_order_id,
-            )
+        sync_one_pending_payment(payment)
 
 
+@never_cache
 def premium_pricing(request):
-    if request.user.is_authenticated:
-        sync_pending_payments(request.user)
+    """Render a fresh wallet/payment state after checkout returns."""
+    payment_state = ""
+    order_id = request.GET.get("order_id", "").strip()
 
-    return render(request, "pricing.html")
+    if request.user.is_authenticated:
+        # Reconcile captured orders before rendering the wallet balance.
+        sync_pending_payments(request.user)
+        if order_id:
+            payment = Payment.objects.filter(
+                user=request.user,
+                razorpay_order_id=order_id,
+            ).first()
+            if payment and payment.status == "paid":
+                payment_state = "success"
+            elif payment and payment.status == "failed":
+                payment_state = "failed"
+            elif payment:
+                payment_state = "pending"
+            else:
+                payment_state = "verification"
+    elif request.GET.get("payment"):
+        payment_state = "signin"
+
+    return render(
+        request,
+        "pricing.html",
+        {
+            "payment_state": payment_state,
+            "payment_order_id": order_id,
+        },
+    )
 
 
 @login_required
+@never_cache
 def payment_status(request):
-    order_id = request.GET.get("order_id", "")
-
-    sync_pending_payments(request.user)
+    """Return the status and wallet balance for this user's exact order."""
+    order_id = request.GET.get("order_id", "").strip()
+    if not order_id:
+        return JsonResponse(
+            {"paid": False, "status": "missing_order"},
+            status=400,
+        )
 
     payment = Payment.objects.filter(
         user=request.user,
         razorpay_order_id=order_id,
     ).first()
 
-    credits = Profile.objects.get(
-        user=request.user
-    ).credits
+    if payment and payment.status == "created":
+        sync_one_pending_payment(payment)
+        payment.refresh_from_db()
 
-    return JsonResponse({
+    credits = Profile.objects.get(user=request.user).credits
+    response = JsonResponse({
         "paid": bool(payment and payment.status == "paid"),
+        "status": payment.status if payment else "not_found",
         "credits": credits,
     })
+    response["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
 
 
 @login_required
@@ -1369,16 +1436,23 @@ def verify_razorpay_payment(request):
 @csrf_exempt
 @require_POST
 def razorpay_callback(request):
-    order_id = request.POST.get("razorpay_order_id")
-    payment_id = request.POST.get("razorpay_payment_id")
-    signature = request.POST.get("razorpay_signature")
+    """Verify the hosted-checkout return, settle once, and show its state."""
+    order_id = request.POST.get("razorpay_order_id", "").strip()
+    payment_id = request.POST.get("razorpay_payment_id", "").strip()
+    signature = request.POST.get("razorpay_signature", "").strip()
+
+    def return_to_premium(state):
+        params = {"payment": state}
+        if order_id:
+            params["order_id"] = order_id
+        return redirect(f"{reverse('premium')}?{urlencode(params)}")
 
     if not all([order_id, payment_id, signature]):
-        return redirect("premium")
+        logger.warning("Razorpay callback returned incomplete payment data.")
+        return return_to_premium("verification")
 
     try:
         client = razorpay_client()
-
         client.utility.verify_payment_signature({
             "razorpay_order_id": order_id,
             "razorpay_payment_id": payment_id,
@@ -1386,11 +1460,9 @@ def razorpay_callback(request):
         })
 
         razorpay_payment = client.payment.fetch(payment_id)
-
         for _ in range(4):
             if razorpay_payment.get("status") == "captured":
                 break
-
             time.sleep(1.5)
             razorpay_payment = client.payment.fetch(payment_id)
 
@@ -1399,25 +1471,32 @@ def razorpay_callback(request):
                 "Razorpay callback payment ID mismatch for order %s.",
                 order_id,
             )
-            return redirect("premium")
+            return return_to_premium("verification")
 
         success, message = _settle_razorpay_payment(
             order_id=order_id,
             payment_entity=razorpay_payment,
             signature=signature,
         )
-
         if not success:
             logger.warning(
                 "Razorpay callback did not settle order %s: %s",
                 order_id,
                 message,
             )
+            return return_to_premium("pending")
 
+        return return_to_premium("success")
+
+    except razorpay.errors.SignatureVerificationError:
+        logger.warning(
+            "Razorpay callback signature verification failed for order %s.",
+            order_id,
+        )
+        return return_to_premium("verification")
     except Exception:
-        logger.exception("Razorpay callback failed.")
-
-    return redirect("premium")
+        logger.exception("Razorpay callback failed for order %s.", order_id)
+        return return_to_premium("pending")
 
 
 @csrf_exempt
@@ -1728,7 +1807,7 @@ def style_my_piece(request):
                 )
 
                 # First six account-wide looks are free.
-                if total_used_or_reserved >= FREE_PIECE_LOOKS:
+                if piece_generation_requires_credit(total_used_or_reserved):
 
                     credit_result = CreditManager.consume_piece_generation(
                         request.user
@@ -1880,7 +1959,7 @@ def piece_styling_status(request, piece_id):
         )
 
         next_requires_credit = (
-            total_used_or_reserved >= FREE_PIECE_LOOKS
+            piece_generation_requires_credit(total_used_or_reserved)
         )
 
         next_requires_signup = False
@@ -2049,7 +2128,7 @@ def generate_next_piece_look(request, piece_id):
 
                 # First six account-wide looks are free.
                 # Every additional look costs one credit.
-                if total_used_or_reserved >= FREE_PIECE_LOOKS:
+                if piece_generation_requires_credit(total_used_or_reserved):
 
                     if not already_charged:
 

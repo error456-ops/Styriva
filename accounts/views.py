@@ -121,7 +121,7 @@ def post_auth_redirect(request, user):
 def signup_view(request):
 
     if request.user.is_authenticated:
-        return redirect("home")
+        return redirect("splash")
 
     if request.method == "POST":
         form = SignupForm(request.POST)
@@ -155,7 +155,7 @@ def signup_view(request):
 def login_view(request):
 
     if request.user.is_authenticated:
-        return redirect("home")
+        return redirect("splash")
 
     if request.method == "POST":
         submitted_email = request.POST.get("email", "").strip().lower()

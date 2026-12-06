@@ -393,7 +393,7 @@ document.addEventListener("DOMContentLoaded", () => {
             // Keep this for future Premium system.
             // ------------------------------------------
 
-            if (response.status === 403 && data.requires_upgrade) {
+            if (data.requires_upgrade && (response.status === 402 || response.status === 403)) {
 
                 stopThinkingAnimation();
 

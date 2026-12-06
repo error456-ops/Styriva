@@ -36,12 +36,28 @@ class AbuseProtectionTests(SimpleTestCase):
         request.META["REMOTE_ADDR"] = ip
         return request
 
-    def test_session_limit_allows_five_and_blocks_sixth(self):
+    def test_session_limit_allows_twelve_and_blocks_thirteenth_per_endpoint(self):
         results = [
             is_rate_limited(self.make_request("same-session"))
-            for _ in range(6)
+            for _ in range(13)
         ]
-        self.assertEqual(results, [False, False, False, False, False, True])
+        self.assertEqual(results, [False] * 12 + [True])
+
+    def test_styling_endpoints_have_independent_session_buckets(self):
+        first = self.make_request("same-session")
+        second = self.make_request("same-session")
+        first.path = "/generate/"
+        second.path = "/style-my-piece/"
+        self.assertFalse(is_rate_limited(first))
+        self.assertFalse(is_rate_limited(second))
+
+    def test_numeric_piece_ids_share_one_endpoint_bucket(self):
+        results = []
+        for index in range(13):
+            request = self.make_request("same-session")
+            request.path = f"/style-my-piece/{index + 1}/next/"
+            results.append(is_rate_limited(request))
+        self.assertEqual(results, [False] * 12 + [True])
 
     def test_authenticated_user_limit_applies_across_sessions(self):
         user = SimpleNamespace(is_authenticated=True, pk=987654)
@@ -49,20 +65,20 @@ class AbuseProtectionTests(SimpleTestCase):
             is_rate_limited(
                 self.make_request(f"session-{i}", ip=f"198.51.100.{i + 1}", user=user)
             )
-            for i in range(9)
+            for i in range(21)
         ]
-        self.assertEqual(results[:8], [False] * 8)
-        self.assertTrue(results[8])
+        self.assertEqual(results[:20], [False] * 20)
+        self.assertTrue(results[20])
 
     def test_ip_limit_applies_across_guest_sessions(self):
         results = [
             is_rate_limited(
                 self.make_request(f"guest-session-{i}", ip="203.0.113.25")
             )
-            for i in range(31)
+            for i in range(61)
         ]
-        self.assertEqual(results[:30], [False] * 30)
-        self.assertTrue(results[30])
+        self.assertEqual(results[:60], [False] * 60)
+        self.assertTrue(results[60])
 
     @override_settings(TRUST_X_FORWARDED_FOR=False)
     def test_forwarded_for_is_ignored_unless_explicitly_trusted(self):
@@ -202,3 +218,58 @@ class PrivateMediaOwnershipTests(TestCase):
             _find_authorized_field(
                 request, "user_model_photos/owner-photo.jpg"
             )
+
+
+class PieceGenerationAllowanceTests(SimpleTestCase):
+    def test_first_six_style_my_piece_looks_are_free(self):
+        from .views import piece_generation_requires_credit
+
+        self.assertEqual(
+            [piece_generation_requires_credit(count) for count in range(6)],
+            [False] * 6,
+        )
+
+    def test_seventh_style_my_piece_look_requires_shared_wallet_credit(self):
+        from .views import piece_generation_requires_credit
+
+        self.assertTrue(piece_generation_requires_credit(6))
+        self.assertTrue(piece_generation_requires_credit(7))
+
+
+class PieceUsageIsolationTests(TestCase):
+    def test_wardrobe_pipeline_results_do_not_consume_style_my_piece_free_allowance(self):
+        from django.contrib.auth import get_user_model
+        from .models import PieceStyling, PieceStylingResult, StyleConsultation, GeneratedLook
+        from .views import get_account_piece_look_usage
+
+        user = get_user_model().objects.create_user(
+            username="usage-isolation",
+            password="StrongPassword123!",
+        )
+        piece = PieceStyling.objects.create(
+            user=user,
+            garment_image="piece_styling/garments/test.jpg",
+            garment_type="top",
+        )
+        for order in range(1, 7):
+            PieceStylingResult.objects.create(
+                piece_styling=piece,
+                title=f"Piece look {order}",
+                description="Test result",
+                order=order,
+            )
+
+        consultation = StyleConsultation.objects.create(
+            user=user,
+            occasion="casual",
+            vibe="minimal",
+            weather="mild",
+            user_model_photo="user_model_photos/test.jpg",
+        )
+        GeneratedLook.objects.create(
+            consultation=consultation,
+            title="Wardrobe pipeline look",
+        )
+
+        # Only Style My Piece results count toward its six-look free allowance.
+        self.assertEqual(get_account_piece_look_usage(user), 6)

@@ -62,6 +62,19 @@ class AuthenticationSecurityTests(TestCase):
         self.assertEqual(post_response.status_code, 302)
         self.assertNotIn("_auth_user_id", self.client.session)
 
+    def test_authenticated_login_and_signup_pages_redirect_to_real_homepage(self):
+        self.client.force_login(self.user)
+        self.assertRedirects(
+            self.client.get(reverse("login")),
+            reverse("splash"),
+            fetch_redirect_response=False,
+        )
+        self.assertRedirects(
+            self.client.get(reverse("signup")),
+            reverse("splash"),
+            fetch_redirect_response=False,
+        )
+
     def test_successful_login_authenticates_user(self):
         response = self.client.post(reverse("login"), {
             "email": "account-holder@example.com",
@@ -130,5 +143,32 @@ class CreditManagerTests(TestCase):
                 with self.assertRaises(ValueError):
                     CreditManager.add_credits(self.user, amount)
 
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.credits, 0)
+
+
+    def test_purchased_wallet_is_shared_between_both_styling_pipelines(self):
+        from .services import CreditManager
+
+        self.profile.credits = 2
+        self.profile.save(update_fields=["credits"])
+
+        # Pipeline 1 uses its separate signup allowance before paid credits.
+        self.assertEqual(CreditManager.consume_generation(self.user), "signup")
+        self.assertEqual(CreditManager.consume_generation(self.user), "credit")
+
+        # Style My Piece draws its paid generation from the same Profile wallet.
+        self.assertEqual(CreditManager.consume_piece_generation(self.user), 0)
+
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.credits, 0)
+
+    def test_style_evolution_draws_from_the_same_purchased_wallet(self):
+        from .services import CreditManager
+
+        self.profile.credits = 1
+        self.profile.save(update_fields=["credits"])
+
+        self.assertEqual(CreditManager.consume_style_evolution(self.user), "credit")
         self.profile.refresh_from_db()
         self.assertEqual(self.profile.credits, 0)
