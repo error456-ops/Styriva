@@ -136,6 +136,13 @@ document.addEventListener("DOMContentLoaded", () => {
         const modalMessage = document.getElementById("credits-update-message");
         const modalBalance = document.getElementById("credits-update-balance");
         const modalContinue = document.getElementById("credits-update-continue");
+        const modalRefresh = document.getElementById("credits-update-refresh");
+
+        if (modalRefresh) {
+            modalRefresh.addEventListener("click", function () {
+                window.location.reload();
+            });
+        }
 
         function showCreditsModal() {
             if (!creditsModal) return;
@@ -198,6 +205,7 @@ document.addEventListener("DOMContentLoaded", () => {
                         `${data.credits} wallet credit${Number(data.credits) === 1 ? "" : "s"} available`;
                 }
                 if (modalContinue) modalContinue.hidden = false;
+                if (modalRefresh) modalRefresh.hidden = false;
                 showCreditsModal();
                 if (banner) {
                     banner.style.borderColor = "#2e8b57";
@@ -268,8 +276,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (modalTitle) modalTitle.textContent = "Payment verification is taking longer";
         if (modalMessage) {
             modalMessage.textContent =
-                "STYRIVA has not received final confirmation yet. Please wait a little longer and check your wallet again before attempting another payment.";
+                "Payment confirmation is taking longer than expected. Do not pay again. If your payment has been confirmed but the wallet balance still looks unchanged, use Refresh Page to reload your wallet.";
         }
+        if (modalRefresh) modalRefresh.hidden = false;
     }
 
     watchPendingPayment();
