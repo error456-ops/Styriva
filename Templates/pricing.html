@@ -27,6 +27,22 @@
     data-payment-state="{{ payment_state|default:''|escape }}"
 >
 
+<div id="creditsUpdatedModal" class="credits-update-modal" aria-hidden="true" hidden>
+    <div class="credits-update-card" role="dialog" aria-modal="true"
+         aria-labelledby="credits-update-title" aria-describedby="credits-update-message">
+        <div class="credits-update-icon" aria-hidden="true">✓</div>
+        <p class="credits-update-eyebrow">STYRIVA WALLET</p>
+        <h2 id="credits-update-title">Verifying your payment</h2>
+        <p id="credits-update-message">
+            Please wait while Razorpay confirmation is matched with your STYRIVA wallet.
+            Do not pay again or close this page.
+        </p>
+        <p id="credits-update-balance" class="credits-update-balance"></p>
+        <a id="credits-update-continue" class="credits-update-button"
+           href="{% url 'choose_feature' %}" hidden>CONTINUE TO STYLING</a>
+    </div>
+</div>
+
 {% if payment_state %}
 <div class="container" style="padding-top:24px;">
     <div

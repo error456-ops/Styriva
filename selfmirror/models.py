@@ -1,5 +1,6 @@
 from django.db import models
 from django.conf import settings
+import uuid
 
 
 class StyleConsultation(models.Model):
@@ -280,6 +281,14 @@ class EvolvedLook(models.Model):
 # ==============================================================
 
 class PieceStyling(models.Model):
+
+    # Client-generated idempotency key: prevents a retried mobile upload
+    # from creating a second piece and charging the wallet twice.
+    client_request_id = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

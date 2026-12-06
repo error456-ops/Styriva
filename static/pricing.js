@@ -130,8 +130,30 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         const creditElement = getCreditElement();
-        if (!creditElement) return;
         const pageState = document.body.dataset.paymentState || "";
+        const creditsModal = document.getElementById("creditsUpdatedModal");
+        const modalTitle = document.getElementById("credits-update-title");
+        const modalMessage = document.getElementById("credits-update-message");
+        const modalBalance = document.getElementById("credits-update-balance");
+        const modalContinue = document.getElementById("credits-update-continue");
+
+        function showCreditsModal() {
+            if (!creditsModal) return;
+            creditsModal.hidden = false;
+            creditsModal.setAttribute("aria-hidden", "false");
+        }
+
+        function showVerifyingState() {
+            if (!creditsModal || pageState === "failed") return;
+            if (modalTitle) modalTitle.textContent = "Verifying your payment";
+            if (modalMessage) {
+                modalMessage.textContent =
+                    "Please wait while Razorpay confirmation is matched with your STYRIVA wallet. Do not pay again or close this page.";
+            }
+            if (modalBalance) modalBalance.textContent = "";
+            if (modalContinue) modalContinue.hidden = true;
+            showCreditsModal();
+        }
         // A successful callback means the server settled the order, but the
         // navbar balance can still be stale in the rendered page. Verify this
         // exact order once through payment-status and refresh the visible
@@ -143,6 +165,10 @@ document.addEventListener("DOMContentLoaded", () => {
         const banner = document.querySelector("[data-payment-result]");
         const title = document.getElementById("payment-result-title");
         const message = document.getElementById("payment-result-text");
+
+        if (pageState === "pending" || pageState === "success" || pageState === "verification") {
+            showVerifyingState();
+        }
 
         async function checkPayment() {
             const response = await fetch(
@@ -162,6 +188,17 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (creditElement) {
                     creditElement.textContent = data.credits + " Credits";
                 }
+                if (modalTitle) modalTitle.textContent = "Credits updated!";
+                if (modalMessage) {
+                    modalMessage.textContent =
+                        "Your payment is confirmed and your purchased credits are now available in your shared STYRIVA wallet. You can use them in either styling pipeline.";
+                }
+                if (modalBalance) {
+                    modalBalance.textContent =
+                        `${data.credits} wallet credit${Number(data.credits) === 1 ? "" : "s"} available`;
+                }
+                if (modalContinue) modalContinue.hidden = false;
+                showCreditsModal();
                 if (banner) {
                     banner.style.borderColor = "#2e8b57";
                     banner.style.background = "#eaf8ef";
@@ -177,6 +214,10 @@ document.addEventListener("DOMContentLoaded", () => {
             }
 
             if (data.status === "missing_order") {
+                if (creditsModal) {
+                    creditsModal.hidden = true;
+                    creditsModal.setAttribute("aria-hidden", "true");
+                }
                 clearPending();
                 if (title) title.textContent = "Payment reference unavailable.";
                 if (message) {
@@ -187,6 +228,10 @@ document.addEventListener("DOMContentLoaded", () => {
             }
 
             if (data.status === "failed" || data.status === "not_found") {
+                if (creditsModal) {
+                    creditsModal.hidden = true;
+                    creditsModal.setAttribute("aria-hidden", "true");
+                }
                 if (title) title.textContent = "Payment not confirmed.";
                 if (message) {
                     message.textContent =
@@ -218,7 +263,12 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         if (message && document.body.dataset.paymentState === "pending") {
             message.textContent =
-                "Please do not pay again yet. Refresh this page in a moment to check the latest status.";
+                "Your payment is still being verified. Please do not pay again. Your wallet will update as soon as Razorpay confirmation is received.";
+        }
+        if (modalTitle) modalTitle.textContent = "Payment verification is taking longer";
+        if (modalMessage) {
+            modalMessage.textContent =
+                "STYRIVA has not received final confirmation yet. Please wait a little longer and check your wallet again before attempting another payment.";
         }
     }
 

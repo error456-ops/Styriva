@@ -1,5 +1,5 @@
 
-const CACHE_NAME = "styriva-static-v4";
+const CACHE_NAME = "styriva-static-v5";
 const OFFLINE_URL = "/offline/";
 
 // INSTALL

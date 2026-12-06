@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -1805,19 +1806,55 @@ def style_my_piece(request):
             status=400,
         )
 
+    raw_request_id = request.POST.get("client_request_id", "").strip()
+    try:
+        client_request_id = uuid.UUID(raw_request_id)
+    except (ValueError, TypeError, AttributeError):
+        client_request_id = uuid.uuid4()
+
     try:
         with transaction.atomic():
 
             credit_charged = False
             credits_remaining = 0
 
+            # Lock the wallet first, then re-check the idempotency key.
+            # If the phone retries after a slow/lost response, return the
+            # original piece instead of charging for a duplicate upload.
+            if request.user.is_authenticated:
+                profile = Profile.objects.select_for_update().get(
+                    user=request.user
+                )
+            else:
+                profile = None
+
+            existing_piece = PieceStyling.objects.filter(
+                client_request_id=client_request_id,
+                user=request.user if request.user.is_authenticated else None,
+            ).first()
+
+            if existing_piece:
+                existing_job = Job.objects.filter(
+                    piece_styling=existing_piece,
+                    job_type=JobType.PIECE_STYLING,
+                ).order_by("-created_at").first()
+
+                return JsonResponse({
+                    "success": True,
+                    "message": "Your styling request is already in progress.",
+                    "status": "processing" if existing_job and existing_job.job_status in [JobStatus.PENDING, JobStatus.RUNNING] else existing_piece.status,
+                    "piece_id": existing_piece.id,
+                    "job_id": existing_job.id if existing_job else None,
+                    "next_look_number": existing_piece.next_look_number,
+                    "credits_remaining": profile.credits if profile else 0,
+                    "duplicate_request": True,
+                })
+
             if request.user.is_authenticated:
 
                 # Lock the account wallet to prevent simultaneous
                 # uploads from bypassing the free allowance.
-                profile = Profile.objects.select_for_update().get(
-                    user=request.user
-                )
+                # Profile row is already locked above.
 
                 total_used_or_reserved = get_account_piece_look_usage(
                     request.user
@@ -1850,6 +1887,7 @@ def style_my_piece(request):
 
             # Create the uploaded piece.
             piece = PieceStyling.objects.create(
+                client_request_id=client_request_id,
                 user=request.user if request.user.is_authenticated else None,
                 garment_image=garment_image,
                 garment_type=garment_type,

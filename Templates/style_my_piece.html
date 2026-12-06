@@ -165,6 +165,7 @@
               id="pieceForm">
 
             {% csrf_token %}
+            <input type="hidden" name="client_request_id" id="pieceRequestId" value="">
 
             <label class="block text-sm text-[#3a3530] mb-3">
                 1. Upload your clothing piece
@@ -310,6 +311,10 @@
                 0 looks created
             </p>
 
+            <p id="pieceCreditBalance"
+               class="text-xs text-stone-500 mt-2"
+               aria-live="polite"></p>
+
         </div>
 
 
@@ -378,8 +383,9 @@
             </h2>
 
             <p class="text-sm text-stone-500 leading-7 mb-7">
-                You have completed all six complimentary looks for this piece.
-                Choose a Styriva plan to continue creating more looks.
+                Your complimentary Style My Piece allowance has been used.
+                Each additional look costs one credit from your shared STYRIVA wallet.
+                Purchase credits to continue.
             </p>
 
             <a href="{% url 'premium' %}"
@@ -505,6 +511,25 @@
     const preview = document.getElementById("preview");
 
     const form = document.getElementById("pieceForm");
+    const requestIdInput = document.getElementById("pieceRequestId");
+    const pieceCreditBalance = document.getElementById("pieceCreditBalance");
+
+    function newPieceRequestId() {
+        if (window.crypto && typeof window.crypto.randomUUID === "function") {
+            return window.crypto.randomUUID();
+        }
+        return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
+            const r = Math.random() * 16 | 0;
+            const v = c === "x" ? r : (r & 0x3 | 0x8);
+            return v.toString(16);
+        });
+    }
+
+    // Keep the same key when a mobile upload is retried after a timeout.
+    // A new key is generated only after the server accepts the upload.
+    if (requestIdInput && !requestIdInput.value) {
+        requestIdInput.value = newPieceRequestId();
+    }
     const submitButton = document.getElementById("submitButton");
     const responseMessage = document.getElementById("responseMessage");
 
@@ -798,6 +823,12 @@
             lookCounter.textContent =
                 `${count} look${count === 1 ? "" : "s"} created`;
 
+            const walletCredits = Number(data.credits_remaining || 0);
+            if (pieceCreditBalance && userIsAuthenticated) {
+                pieceCreditBalance.textContent =
+                    `${walletCredits} wallet credit${walletCredits === 1 ? "" : "s"} available`;
+            }
+
             currentNextLookNumber =
                 Number(data.next_look_number || 1);
 
@@ -862,9 +893,20 @@
                     nextLookButton.classList.remove("hidden");
                     nextLookHint.classList.remove("hidden");
 
-                } else if (count >= 6) {
+                } else if (
+                    count >= 6 &&
+                    Number(data.credits_remaining || 0) <= 0
+                ) {
 
                     showPaymentWall();
+
+                } else if (data.can_generate_more) {
+
+                    nextLookButton.disabled = false;
+                    nextLookButton.textContent =
+                        `RETRY LOOK ${currentNextLookNumber} →`;
+                    nextLookButton.classList.remove("hidden");
+                    nextLookHint.classList.remove("hidden");
 
                 } else {
 
@@ -895,9 +937,14 @@
             }
 
 
-            // Exactly six looks are free after account creation.
+            // After the complimentary allowance, a signed-in user can
+            // continue when the shared wallet has credits. The backend
+            // deducts exactly one credit for each additional look.
 
-            if (count >= 6) {
+            if (
+                count >= 6 &&
+                Number(data.credits_remaining || 0) <= 0
+            ) {
 
                 showPaymentWall();
 
@@ -905,14 +952,14 @@
             }
 
 
-            // Looks 2-6 are generated one at a time for free.
-
             if (data.can_generate_more) {
 
                 enableNextLookButton();
 
                 nextLookButton.textContent =
-                    `GENERATE LOOK ${currentNextLookNumber} →`;
+                    count >= 6
+                        ? `GENERATE LOOK ${currentNextLookNumber} — 1 CREDIT →`
+                        : `GENERATE LOOK ${currentNextLookNumber} →`;
 
             } else {
 
@@ -998,9 +1045,13 @@
             }
 
 
-            // Save uploaded piece ID.
-
+            // Save uploaded piece ID. The accepted request key is no
+            // longer needed; prepare a fresh key for a future upload.
             currentPieceId = data.piece_id;
+
+            if (requestIdInput) {
+                requestIdInput.value = newPieceRequestId();
+            }
 
             currentNextLookNumber = 1;
 
@@ -1125,6 +1176,11 @@
 
             }
 
+
+            if (pieceCreditBalance && data.credits_remaining !== undefined) {
+                pieceCreditBalance.textContent =
+                    `${Number(data.credits_remaining)} wallet credit${Number(data.credits_remaining) === 1 ? "" : "s"} available`;
+            }
 
             // One click creates exactly one additional look.
 
