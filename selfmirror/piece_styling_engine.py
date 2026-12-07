@@ -23,36 +23,38 @@ class PieceStylingEngine:
 
     NUMBER_OF_LOOKS = 6
 
+    # These are variation strategies, NOT occasions. The selected occasion is
+    # applied separately so every look remains appropriate for the user's event.
     STYLE_PRESETS = [
         {
-            "title": "Everyday Casual",
-            "strategy": "casual",
-            "description": "Relaxed, practical everyday styling."
+            "title": "Classic",
+            "strategy": "classic",
+            "description": "A balanced, timeless complete outfit.",
         },
         {
-            "title": "Elegant Chic",
-            "strategy": "elegant",
-            "description": "Sophisticated, polished styling."
+            "title": "Elevated",
+            "strategy": "elevated",
+            "description": "A more polished and sophisticated complete outfit.",
         },
         {
-            "title": "Layered Look",
+            "title": "Layered",
             "strategy": "layered",
-            "description": "Creative layering and visibly different proportions."
+            "description": "A complete outfit using purposeful layers where suitable.",
         },
         {
-            "title": "Minimal Style",
+            "title": "Minimal",
             "strategy": "minimal",
-            "description": "Clean, understated styling."
+            "description": "A clean, restrained complete outfit with considered details.",
         },
         {
-            "title": "Street Style",
-            "strategy": "street",
-            "description": "Contemporary, fashion-forward styling."
+            "title": "Contemporary",
+            "strategy": "contemporary",
+            "description": "A current, fashion-forward complete outfit.",
         },
         {
-            "title": "Statement Look",
+            "title": "Statement",
             "strategy": "statement",
-            "description": "Bold and distinctive styling."
+            "description": "A distinctive, expressive complete outfit.",
         },
     ]
 
@@ -306,321 +308,120 @@ Return valid JSON:
     # ==========================================================
 
     def get_styling_instruction(self, category, strategy):
+        """Return category-aware variation guidance without overriding occasion."""
 
-        styling_rules = {
-
-            "dress": {
-
-                "casual": """
-Keep the exact uploaded dress unchanged.
-
-Style it as a relaxed daytime look.
-Use comfortable sneakers or casual flats.
-Add a denim jacket or lightweight casual layer.
-Use simple everyday accessories.
-The result should feel effortless and wearable.
-""",
-
-                "elegant": """
-Keep the exact uploaded dress unchanged.
-
-Create a sophisticated polished appearance.
-Use elegant heels or refined footwear.
-Add delicate jewelry and a structured handbag.
-If suitable, add a tailored blazer.
-Make the result look appropriate for an elegant occasion.
-""",
-
-                "layered": """
-Keep the exact uploaded dress unchanged.
-
-Make layering the main transformation.
-Add a visibly different cardigan, blazer,
-cropped jacket or suitable outer layer.
-Show the added layer clearly.
-Do not hide or replace the dress.
-Create interesting fashion proportions.
-""",
-
-                "minimal": """
-Keep the exact uploaded dress unchanged.
-
-Create a clean, understated appearance.
-Use simple footwear, minimal jewelry
-and very few accessories.
-Focus on elegant proportions and simplicity.
-Do not add unnecessary layers.
-""",
-
-                "street": """
-Keep the exact uploaded dress unchanged.
-
-Create a contemporary street-style appearance.
-Use fashionable sneakers or boots.
-Add an oversized jacket or modern casual layer.
-Use contemporary accessories.
-The styling should look youthful and fashion-forward.
-""",
-
-                "statement": """
-Keep the exact uploaded dress unchanged.
-
-Create a bold fashion-editorial appearance.
-Use distinctive footwear, noticeable jewelry
-and carefully selected statement accessories.
-Make the styling visually striking.
-Do not change the original dress.
-"""
-            },
-
-            "top": {
-
-                "casual": """
-Keep the exact uploaded top unchanged.
-Pair it with relaxed jeans or casual trousers.
-Use sneakers or comfortable flats.
-Create a practical everyday appearance.
-""",
-
-                "elegant": """
-Keep the exact uploaded top unchanged.
-Pair it with tailored trousers or a refined skirt.
-Use elegant footwear and delicate jewelry.
-Create a polished sophisticated appearance.
-""",
-
-                "layered": """
-Keep the exact uploaded top unchanged.
-Add a visibly different blazer, cardigan
-or jacket as the main transformation.
-Show the layering clearly.
-""",
-
-                "minimal": """
-Keep the exact uploaded top unchanged.
-Pair it with clean, simple neutral bottoms.
-Use understated footwear and minimal accessories.
-Focus on balanced proportions.
-""",
-
-                "street": """
-Keep the exact uploaded top unchanged.
-Pair it with contemporary wide-leg trousers
-or relaxed streetwear bottoms.
-Use sneakers and an oversized outer layer.
-""",
-
-                "statement": """
-Keep the exact uploaded top unchanged.
-Pair it with a distinctive skirt or trousers.
-Use bold but coordinated footwear and accessories.
-Create a striking fashion appearance.
-"""
-            },
-
-            "bottom": {
-
-                "casual": """
-Keep the exact uploaded bottom unchanged.
-Pair it with a relaxed everyday top.
-Use casual sneakers or flats.
-Create a comfortable daytime appearance.
-""",
-
-                "elegant": """
-Keep the exact uploaded bottom unchanged.
-Pair it with a refined blouse or fitted top.
-Use elegant footwear and sophisticated accessories.
-""",
-
-                "layered": """
-Keep the exact uploaded bottom unchanged.
-Pair it with a suitable top and a visibly worn
-blazer, cardigan or jacket.
-Make the layering clear.
-""",
-
-                "minimal": """
-Keep the exact uploaded bottom unchanged.
-Pair it with a simple, clean top.
-Use minimal accessories and understated footwear.
-""",
-
-                "street": """
-Keep the exact uploaded bottom unchanged.
-Pair it with a contemporary top or oversized shirt.
-Use sneakers and modern streetwear styling.
-""",
-
-                "statement": """
-Keep the exact uploaded bottom unchanged.
-Pair it with a distinctive complementary top.
-Use bold footwear and statement accessories.
-"""
-            },
-
-            "outerwear": {
-
-                "casual": """
-Keep the exact uploaded outerwear unchanged
-and visibly worn over a relaxed everyday outfit.
-Use casual footwear.
-""",
-
-                "elegant": """
-Keep the exact uploaded outerwear unchanged
-and visibly worn over refined tailored clothing.
-Use elegant footwear and polished accessories.
-""",
-
-                "layered": """
-Keep the exact uploaded outerwear unchanged.
-Make it the main visible outer layer.
-Build a clearly visible layered outfit underneath.
-""",
-
-                "minimal": """
-Keep the exact uploaded outerwear unchanged.
-Wear it over a simple coordinated outfit.
-Use minimal accessories.
-""",
-
-                "street": """
-Keep the exact uploaded outerwear unchanged.
-Wear it as the focal point of a modern streetwear look.
-Use contemporary footwear and relaxed proportions.
-""",
-
-                "statement": """
-Keep the exact uploaded outerwear unchanged.
-Make it the focal point of a bold fashion look.
-Use complementary statement styling.
-"""
-            },
-
-            "scarf": {
-
-                "casual": """
-Keep the exact uploaded scarf unchanged.
-Show it casually draped around the neck
-with relaxed everyday clothing.
-""",
-
-                "elegant": """
-Keep the exact uploaded scarf unchanged.
-Show an elegant draping technique.
-Use refined clothing and sophisticated accessories.
-""",
-
-                "layered": """
-Keep the exact uploaded scarf unchanged.
-Show a creative, clearly visible layered
-wrapping or draping technique.
-""",
-
-                "minimal": """
-Keep the exact uploaded scarf unchanged.
-Show a simple, clean and understated draping technique.
-Keep the rest of the styling minimal.
-""",
-
-                "street": """
-Keep the exact uploaded scarf unchanged.
-Show a contemporary scarf styling technique
-with modern streetwear clothing.
-""",
-
-                "statement": """
-Keep the exact uploaded scarf unchanged.
-Make the scarf visually prominent.
-Show a distinctive and creative draping technique.
-"""
-            },
-
-            "shoes": {
-
-                "casual": """
-Keep the exact uploaded shoes unchanged and clearly visible.
-Style them with relaxed everyday clothing.
-""",
-
-                "elegant": """
-Keep the exact uploaded shoes unchanged and clearly visible.
-Create a sophisticated outfit that complements them.
-""",
-
-                "layered": """
-Keep the exact uploaded shoes unchanged and clearly visible.
-Create a fashionable outfit with visible clothing layers.
-""",
-
-                "minimal": """
-Keep the exact uploaded shoes unchanged and clearly visible.
-Create a clean, balanced and minimal appearance.
-""",
-
-                "street": """
-Keep the exact uploaded shoes unchanged and clearly visible.
-Build a contemporary streetwear look around them.
-""",
-
-                "statement": """
-Keep the exact uploaded shoes unchanged and clearly visible.
-Create a bold look that makes the shoes stand out.
-"""
-            },
-
-            "bag": {
-
-                "casual": """
-Keep the exact uploaded bag unchanged and clearly visible.
-Style it with a relaxed everyday outfit.
-""",
-
-                "elegant": """
-Keep the exact uploaded bag unchanged and clearly visible.
-Create a sophisticated outfit that complements it.
-""",
-
-                "layered": """
-Keep the exact uploaded bag unchanged and clearly visible.
-Create a look with distinct clothing layers.
-""",
-
-                "minimal": """
-Keep the exact uploaded bag unchanged and clearly visible.
-Create a minimal, clean and coordinated appearance.
-""",
-
-                "street": """
-Keep the exact uploaded bag unchanged and clearly visible.
-Create a modern streetwear appearance around it.
-""",
-
-                "statement": """
-Keep the exact uploaded bag unchanged and clearly visible.
-Create a bold appearance that highlights the bag.
-"""
-            },
-
-            "other": {
-
-                "casual": "Style the exact uploaded item casually.",
-                "elegant": "Style the exact uploaded item elegantly.",
-                "layered": "Show the exact uploaded item in a visibly layered look.",
-                "minimal": "Style the exact uploaded item minimally.",
-                "street": "Style the exact uploaded item in a contemporary streetwear look.",
-                "statement": "Make the exact uploaded item the focal point of a bold look."
-            }
+        anchor_rules = {
+            "top": "Keep the exact uploaded top as the visible anchor. Build the rest of the outfit around it using a complementary bottom, suitable footwear and accessories.",
+            "bottom": "Keep the exact uploaded bottom as the visible anchor. Build the rest of the outfit around it using a complementary top, suitable footwear and accessories.",
+            "dress": "Keep the exact uploaded dress as the visible anchor and preserve it as one complete garment. Complete the outfit with suitable footwear, accessories and only appropriate layers.",
+            "outerwear": "Keep the exact uploaded outerwear as the visible anchor and show it being worn over a complete coordinated outfit.",
+            "scarf": "Keep the exact uploaded scarf unchanged and clearly visible. Style it on the model with a complete coordinated outfit; show a deliberate way of wearing or draping it.",
+            "shoes": "Keep the exact uploaded shoes unchanged and clearly visible on the model. Build a complete outfit around the shoes, choosing clothing that suits the selected occasion.",
+            "bag": "Keep the exact uploaded bag unchanged and clearly visible. Show it being carried naturally with a complete outfit suitable for the selected occasion.",
+            "other": "Keep the exact uploaded item unchanged and clearly visible. Build a complete, coherent outfit around it, making the uploaded item the focal point.",
         }
 
-        return styling_rules.get(
-            category,
-            styling_rules["other"]
-        ).get(
-            strategy,
-            styling_rules["other"]["casual"]
+        variation_rules = {
+            "classic": "Create a balanced, timeless combination with harmonious proportions and coordinated pieces.",
+            "elevated": "Create a more polished, refined combination using elevated fabrics, tailoring or finishing details where suitable.",
+            "layered": "Use a visibly different and purposeful layering approach where the item and occasion allow it. Do not cover or hide the uploaded item.",
+            "minimal": "Use a clean, restrained combination with a limited, coordinated palette and few accessories.",
+            "contemporary": "Use a current, fashion-forward combination with modern proportions and coordinated pieces.",
+            "statement": "Create a distinctive, expressive combination using a strong complementary piece or accessory while keeping the uploaded item recognizable.",
+        }
+
+        return "\n".join([
+            anchor_rules.get(category, anchor_rules["other"]),
+            variation_rules.get(strategy, variation_rules["classic"]),
+        ])
+
+    # ==========================================================
+    # OCCASION-AWARE STYLING
+    # ==========================================================
+
+    def get_occasion_profile(self):
+        """Return outfit-purpose rules for the occasion selected by the user."""
+
+        selected = str(self.piece.occasion or "").strip()
+        normalized = selected.casefold()
+
+        profiles = {
+            "casual": {
+                "label": "Casual",
+                "context": "a relaxed casual outing",
+                "requirements": "Create a complete relaxed, wearable outfit. Use comfortable, coordinated clothing and footwear.",
+                "avoid": "Do not make the outfit formal, bridal, black-tie or unnecessarily dressy.",
+            },
+            "office": {
+                "label": "Office",
+                "context": "a professional workplace",
+                "requirements": "Create a complete polished, work-appropriate outfit with practical, professional clothing and footwear. Keep the styling suitable for a workplace.",
+                "avoid": "Avoid partywear, nightclub styling, gymwear and excessively revealing or impractical combinations.",
+            },
+            "party": {
+                "label": "Party",
+                "context": "a party or celebratory social event",
+                "requirements": "Create a complete party-ready outfit with an appropriately elevated, celebratory feel. The look should feel intentional and suitable for a social event.",
+                "avoid": "Avoid office-uniform styling, gymwear and overly casual combinations unless the uploaded item or user's preference calls for them.",
+            },
+            "date night": {
+                "label": "Date Night",
+                "context": "a date-night outing",
+                "requirements": "Create a complete date-night outfit that feels polished, confident and appropriate for an evening or chosen venue.",
+                "avoid": "Avoid gymwear, office-uniform styling and unrelated costume-like pieces.",
+            },
+            "wedding": {
+                "label": "Wedding Guest",
+                "context": "attending a wedding as a guest",
+                "requirements": "Create a complete wedding-guest-ready outfit. Every complementary garment, layer, shoe and accessory must be suitable for attending a wedding. Make the result celebratory, polished and event-appropriate, with a level of formality suitable for a wedding guest. Treat the uploaded item as the fixed foundation and elevate the rest of the outfit around it. Do not assume a specific culture, religion, season, venue or dress code when the user has not supplied one.",
+                "avoid": "Do not style the result as everyday casualwear, gymwear or streetwear. Do not turn the user into a bride or create a bridal look. Avoid costume-like styling. Respect the uploaded item's identity and do not replace it.",
+            },
+            "travel": {
+                "label": "Travel",
+                "context": "travel and sightseeing",
+                "requirements": "Create a complete travel-ready outfit that balances comfort, practicality and style. Use coordinated pieces and footwear suitable for moving around.",
+                "avoid": "Avoid impractical footwear, restrictive styling and unnecessarily formal combinations.",
+            },
+            "everyday": {
+                "label": "Everyday",
+                "context": "everyday daily wear",
+                "requirements": "Create a complete versatile everyday outfit that is comfortable, wearable and easy to style.",
+                "avoid": "Avoid formal-event, bridal or costume-like styling unless the uploaded item clearly requires it.",
+            },
+        }
+
+        profile = profiles.get(normalized)
+        if profile:
+            return profile
+
+        if selected:
+            return {
+                "label": selected,
+                "context": selected,
+                "requirements": (
+                    f"Create a complete outfit appropriate for {selected}. "
+                    "Every complementary garment, shoe, layer and accessory must suit this occasion."
+                ),
+                "avoid": "Do not introduce styling that conflicts with the selected occasion.",
+            }
+
+        return {
+            "label": "Versatile",
+            "context": "a versatile general-purpose occasion",
+            "requirements": "Create a complete, wearable and versatile outfit.",
+            "avoid": "Avoid highly specific formal or costume styling without a selected occasion.",
+        }
+
+    def get_occasion_aware_style(self, style, occasion_profile):
+        """Give each generated look a title that reflects the selected occasion."""
+
+        updated = dict(style)
+        prefix = occasion_profile["label"]
+        updated["title"] = f"{prefix} · {style['title']}"
+        updated["description"] = (
+            f"{style['description']} Designed for {occasion_profile['context']}."
         )
+        return updated
 
     # ==========================================================
     # BUILD IMAGE GENERATION PROMPT
@@ -628,19 +429,12 @@ Create a bold appearance that highlights the bag.
 
     def build_prompt(self, garment_analysis, style):
 
-        occasion = (
-            self.piece.occasion
-            or "suitable for the selected styling concept"
-        )
-
         preference = (
-            self.piece.style_preference
-            or "modern and fashionable"
+            str(self.piece.style_preference or "modern and fashionable").strip()
         )
 
-        category = self.get_garment_category(
-            garment_analysis
-        )
+        category = self.get_garment_category(garment_analysis)
+        occasion = self.get_occasion_profile()
 
         transformation = self.get_styling_instruction(
             category,
@@ -648,124 +442,85 @@ Create a bold appearance that highlights the bag.
         )
 
         return f"""
-You are a professional personal fashion stylist.
+You are a professional personal fashion stylist creating one complete outfit.
 
-YOUR PRODUCT TASK:
+PRODUCT TASK — STYRIVA STYLE MY PIECE
 
-This is STYLE MY PIECE.
+The user owns and has uploaded ONE fashion item. Create ONE complete,
+wearable outfit built AROUND that exact uploaded item.
 
-The user has uploaded ONE fashion item.
-Your job is to demonstrate a different way
-of wearing, styling or displaying that exact item.
-
-THIS IS NOT OUTFIT COMBINATION GENERATION.
-
-Do not treat this as a request to randomly
-create another complete outfit.
+IMPORTANT: This IS complete-outfit styling. It is not a request to generate
+an unrelated outfit or replace the user's item. The uploaded item is the
+fixed foundation; choose all other clothing and accessories to complete the look.
 
 UPLOADED ITEM ANALYSIS:
-
 {json.dumps(garment_analysis, ensure_ascii=False)}
 
 DETECTED ITEM CATEGORY:
-
 {category}
 
-ORIGINAL ITEM PRESERVATION:
+NON-NEGOTIABLE ORIGINAL ITEM PRESERVATION:
+The reference image shows the exact item the user owns. Preserve its identity:
+- Original color and pattern.
+- Fabric appearance and texture.
+- Shape, silhouette, cut and design.
+- Neckline, sleeves, length and distinctive visible details where applicable.
+Do not replace, recolor, redesign, omit or invent a substitute for it.
+The uploaded item must be clearly visible in the final image.
 
-The reference image contains the exact item
-that the user owns.
+USER'S SELECTED OCCASION — HIGHEST STYLING PRIORITY:
+Occasion: {occasion['label']}
+Context: {occasion['context']}
+Requirements: {occasion['requirements']}
+Avoid: {occasion['avoid']}
 
-You MUST preserve:
+The COMPLETE outfit must be appropriate for this occasion. This applies to
+EVERY complementary garment, footwear choice, outer layer, bag and accessory.
+Do not include an item merely because it matches the variation strategy if it
+makes the outfit unsuitable for the occasion. Occasion suitability overrides
+any conflicting styling suggestion.
 
-1. Original color.
-2. Original pattern.
-3. Fabric appearance.
-4. Shape and silhouette.
-5. Cut and design.
-6. Distinctive visible details.
-
-Never replace the uploaded item.
-Never invent a similar substitute.
-Never redesign or recolor it.
-
-SELECTED STYLING TRANSFORMATION:
-
-Title: {style["title"]}
-
-Description: {style["description"]}
-
-SPECIFIC INSTRUCTIONS:
-
-{transformation}
-
-USER STYLE PREFERENCE:
-
+USER'S STYLE PREFERENCE:
 {preference}
+Use this preference as the aesthetic direction while keeping the outfit
+appropriate for the selected occasion.
 
-OCCASION:
+THIS LOOK'S UNIQUE VARIATION:
+Title: {style['title']}
+Description: {style['description']}
+Specific styling direction: {transformation}
 
-{occasion}
+BUILD A COMPLETE OUTFIT AROUND THE UPLOADED ITEM:
+- If the uploaded item is a top, choose a suitable bottom, footwear and accessories.
+- If it is a bottom, choose a suitable top, footwear and accessories.
+- If it is a dress, preserve the entire dress and complete it with suitable shoes,
+  accessories and only appropriate layers.
+- If it is outerwear, show it worn over a complete coordinated outfit.
+- If it is a scarf, show it worn or draped clearly with a complete outfit.
+- If it is shoes, show the exact shoes on the model and build the outfit around them.
+- If it is a bag, show the exact bag carried naturally with a complete outfit.
+- For any other item, keep it visible and make it the focal point of a complete look.
 
-VARIATION REQUIREMENTS:
-
-The purpose of this image is to show
-a genuinely different styling approach.
-
-Do not rely on changing only a handbag,
-jewelry or small accessories.
-
-The selected transformation must be
-visually apparent in the final photograph.
-
-For clothing items, change suitable
-complementary clothing, layering,
-proportions or footwear as instructed.
-
-For dresses, preserve the complete dress
-as one garment.
-
-For scarves, show the specified draping.
-
-For shoes and bags, preserve the exact item
-and make it clearly visible.
-
-Do not add unnecessary garments.
-Do not create an unrelated outfit.
+VARIETY REQUIREMENTS:
+This image is one of six different looks for the same uploaded item and occasion.
+Follow this look's unique variation direction. Make the difference visible through
+complementary clothing, silhouette, layering, footwear or accessory choices as
+appropriate. Do not rely only on changing tiny accessories. Do not repeat the
+same complete outfit with superficial changes. Do not sacrifice occasion suitability
+or the user's style preference to create variety.
 
 PHOTOGRAPHY:
-
-Create one premium realistic fashion editorial photograph.
-
-Show a stylish adult fashion model
-wearing or displaying the exact uploaded item.
-
-Use full-body framing for wearable clothing
-when appropriate.
-
-For accessories, frame the model so the
-uploaded item is clearly visible.
-
-Use natural body proportions,
-realistic anatomy and professional lighting.
-
-Use a tasteful editorial background.
-
-The original uploaded item must be
-the most important recognizable element.
+Create one premium, realistic fashion editorial photograph of an adult model
+wearing the complete outfit. Use full-body framing for wearable clothing so the
+uploaded item and the complete styling are visible. For shoes or bags, frame the
+model so the exact uploaded item is clearly visible. Use realistic anatomy,
+natural proportions, professional lighting and a tasteful setting appropriate
+to the selected occasion.
 
 OUTPUT:
-
 One individual realistic fashion photograph.
-
-No text.
-No labels.
-No watermarks.
-No collages.
-No six-panel layouts.
-No comparison images.
-
-Create a visually distinct styling interpretation.
+No text, labels, watermarks, collages, six-panel layouts or comparison images.
+Show the exact uploaded item in a complete outfit suitable for {occasion['context']}.
 """
 
     # ==========================================================
@@ -846,9 +601,13 @@ Create a visually distinct styling interpretation.
                     "have already been generated."
                 )
 
-            style = self.STYLE_PRESETS[
+            base_style = self.STYLE_PRESETS[
                 look_number - 1
             ]
+            style = self.get_occasion_aware_style(
+                base_style,
+                self.get_occasion_profile()
+            )
 
             # STEP 2: Prepare uploaded item.
 
